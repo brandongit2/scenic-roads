@@ -65,7 +65,7 @@ impl Kept {
     /// The answers' lease taken for a sync or keep (when it's `leased`).
     fn hold(&self) -> Result<Option<Holding<'_>>> {
         let Some(at) = self.lease.as_ref() else { return Ok(None) };
-        let l = Lease::take(at)?;
+        let l = Lease::take(at, jobrt::budget::lease::ANSWERS)?;
         *self.holding.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
         Ok(Some(Holding(self)))
     }
@@ -763,30 +763,9 @@ pub fn seed(root: &store::nasfs::NasRoot, cache: &Path, scratch: &Path, lease: O
 /// The answers' lease (docs/pool.md §7.7, "answered"): one sync or keep at a time across the Macs,
 /// so two Macs making their answers one with the NAS's never each send theirs over the other's (a
 /// merge lost: the answers fetched again). With the budgets on (jobrt::budget), in place of the
-/// agent holding the steps that keep answers while it seeds them. The lead's (docs/coordination.md
-/// step 7, crate::coord::budgets), asked through this Mac's agent's proxy (`/lease/answers`:
-/// `Lease`).
-///
-/// A lease lapses this long after its holder last renewed it (s): a holder gone (a Mac asleep, a
-/// process killed) costs a wait this long, never a torn archive (each is written whole).
-pub const LEASE_S: u64 = 600;
-/// How often a waiting taker looks again (this crate's tests: 50 ms, so a test of the wait waits
-/// moments, not 5 s a look: #1112, the lease test's 11 s).
-const LEASE_AGAIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
-
-/// Where the answers' lease is taken: through the agent's proxy at `proxy` (its lead's).
-#[derive(Clone, Debug)]
-pub struct Leasing {
-    pub proxy: String,
-}
-
-impl Leasing {
-    /// A job's, with the budgets on (its agent's proxy named in its environment,
-    /// jobrt::budget::PROXY_ENV); None, off.
-    pub fn for_job() -> Option<Leasing> {
-        Some(Leasing { proxy: std::env::var(jobrt::budget::PROXY_ENV).ok()? })
-    }
-}
+/// agent holding the steps that keep answers while it seeds them. The lead's NAS writers' lease
+/// `answers` (jobrt::budget::lease, crate::coord::budgets), asked through this Mac's agent's proxy.
+use jobrt::budget::lease::{Lease, Leasing};
 
 impl Kept {
     /// With the answers' lease taken around its syncs and keeps at `at` (None: none, the budgets
@@ -794,125 +773,6 @@ impl Kept {
     pub fn leased(mut self, at: Option<Leasing>) -> Kept {
         self.lease = at;
         self
-    }
-}
-
-/// The answers' lease, held: the lead's through the agent's proxy (`proxy`), renewed by a thread
-/// of its own while it's held, given up when dropped (only while it's still this holder's).
-pub struct Lease {
-    proxy: String,
-    token: String,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    renewer: Option<std::thread::JoinHandle<()>>,
-}
-
-/// What the agent's proxy said of an ask of the lead's lease (`ask`).
-#[derive(Debug, PartialEq, Eq)]
-enum Asked {
-    /// Done (taken, renewed, given up).
-    Done,
-    /// Not done: another holds it (who, until when), or it's no longer this holder's.
-    Not(jobrt::budget::LeaseSaid),
-    /// The proxy or the lead didn't answer (its proxy has no lead yet, or the lead is down): why.
-    Unreached(String),
-}
-
-/// Asks the agent's proxy at `proxy` for the lead's lease (`/lease/answers`): `op` by holder `token`.
-fn ask(proxy: &str, op: jobrt::budget::LeaseOp, token: &str) -> Asked {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .build()
-        .into();
-    let url = format!(
-        "{}/lease/answers?op={}&token={token}&pid={}",
-        proxy.trim_end_matches('/'),
-        op.name(),
-        std::process::id()
-    );
-    match agent.post(&url).send_empty() {
-        Ok(mut r) => {
-            let code = r.status().as_u16();
-            let body = r.body_mut().read_to_string().unwrap_or_default();
-            match code {
-                200 => Asked::Done,
-                409 => Asked::Not(serde_json::from_str(&body).unwrap_or_default()),
-                _ => Asked::Unreached(format!("{code}: {}", body.trim())),
-            }
-        }
-        Err(e) => Asked::Unreached(e.to_string()),
-    }
-}
-
-impl Lease {
-    /// Takes the lease at `at`: the lead's through the agent's proxy, waiting while another holds
-    /// it, or while the lead doesn't answer.
-    pub fn take(at: &Leasing) -> Result<Lease> {
-        let token = format!(
-            "{}-{}-{}",
-            crate::agent::jobs::now_s(),
-            std::process::id(),
-            store::naming::hash16(format!("{:?}", std::time::Instant::now()).as_bytes())
-        );
-        let mut said = None::<String>;
-        let mut say = |s: String| {
-            if said.as_ref() != Some(&s) {
-                eprintln!("answers: waiting for the answers' lease ({s})");
-                said = Some(s);
-            }
-        };
-        loop {
-            match ask(&at.proxy, jobrt::budget::LeaseOp::Take, &token) {
-                Asked::Done => break,
-                Asked::Not(h) => say(format!("{} holds it, until {} at the latest", h.by, h.until)),
-                Asked::Unreached(e) => say(format!("the lead isn't answering: {e}")),
-            }
-            std::thread::sleep(LEASE_AGAIN);
-        }
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (p, t, s) = (at.proxy.clone(), token.clone(), stop.clone());
-        let renewer = std::thread::Builder::new()
-            .name("answers-lease".into())
-            .spawn(move || {
-                let mut last = std::time::Instant::now();
-                while !s.load(std::sync::atomic::Ordering::SeqCst) {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    if last.elapsed() >= std::time::Duration::from_secs(LEASE_S / 4) {
-                        last = std::time::Instant::now();
-                        // (A renewal that fails decides nothing: `ours`, before each write, asks
-                        // again then.)
-                        if ask(&p, jobrt::budget::LeaseOp::Renew, &t) != Asked::Done {
-                            eprintln!("answers: the answers' lease wasn't this process's as it renewed it (lapsed and taken, or the lead not answering): its next write checks it first");
-                        }
-                    }
-                }
-            })
-            .ok();
-        Ok(Lease { proxy: at.proxy.clone(), token, stop, renewer })
-    }
-
-    /// Whether it's still this holder's: the lead renews it only while it is (and hasn't lapsed).
-    /// An error to stop the work it guards, else.
-    pub fn ours(&self) -> Result<()> {
-        match ask(&self.proxy, jobrt::budget::LeaseOp::Renew, &self.token) {
-            Asked::Done => Ok(()),
-            Asked::Not(h) if h.by.is_empty() => {
-                anyhow::bail!("the answers' lease lapsed, or was given up: nothing written")
-            }
-            Asked::Not(h) => anyhow::bail!("the answers' lease is {}'s now: nothing written", h.by),
-            Asked::Unreached(e) => anyhow::bail!("the lead isn't answering ({e}): nothing written"),
-        }
-    }
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(t) = self.renewer.take() {
-            t.join().ok();
-        }
-        ask(&self.proxy, jobrt::budget::LeaseOp::Release, &self.token);
     }
 }
 
@@ -1545,8 +1405,8 @@ mod tests {
             items(&store::nasfs::NasRoot::local_for_test(&root), &cache.join("items"), "2026-09-28").leased(Some(at));
         let _held = k.hold().unwrap().unwrap();
         // (Its lease lapsed, and another takes it.)
-        c.shared.lock().unwrap().small.answers.as_mut().unwrap().until = 1;
-        assert!(c.answers_lease(jobrt::budget::LeaseOp::Take, "m1", "other").unwrap().ok);
+        c.shared.lock().unwrap().small.leases.get_mut("answers").unwrap().until = 1;
+        assert!(c.writer_lease("answers", jobrt::budget::LeaseOp::Take, "m1", "other").unwrap().ok);
         let e = k
             .send(&hashes(&cache.join("items"), &items_files(&cache.join("items"), "2026-09-28")).unwrap(), &scratch)
             .unwrap_err();
@@ -1554,7 +1414,7 @@ mod tests {
         assert!(!k.nas.exists(), "no archive written");
         // (Its lease, given back, leaves the other's.)
         drop(_held);
-        assert_eq!(c.shared.lock().unwrap().small.answers.as_ref().map(|l| l.token.as_str()), Some("other"));
+        assert_eq!(c.shared.lock().unwrap().small.leases.get("answers").map(|l| l.token.as_str()), Some("other"));
     }
 
     /// Writer preference on this Mac: a sender waits for the step under way, and a step starting
@@ -1612,13 +1472,13 @@ mod tests {
         let (c, _p, at) = leading(d.path());
         let said = seed(&store::nasfs::NasRoot::local_for_test(&root), &cache, &scratch, Some(at.clone())).unwrap();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(c.shared.lock().unwrap().small.answers.is_none());
+        assert!(c.shared.lock().unwrap().small.leases.is_empty());
         let k =
             items(&store::nasfs::NasRoot::local_for_test(&root), &cache.join("items"), "2026-09-28").leased(Some(at));
         put(&cache.join("items/facts-2026-09-28.jsonl"), &qids(&["Q1", "Q2"]));
         assert!(k.keep(&items_files(&cache.join("items"), "2026-09-28"), &scratch).unwrap());
         assert_eq!(k.sync(&items_files(&cache.join("items"), "2026-09-28"), &scratch).unwrap(), Synced::Same);
-        assert!(c.shared.lock().unwrap().small.answers.is_none());
+        assert!(c.shared.lock().unwrap().small.leases.is_empty());
     }
 
     /// A lead (its coordinator in process, under `d`) and a proxy taking from it: the answers'
@@ -1643,13 +1503,13 @@ mod tests {
         let (root, cache, scratch) = (d.path().join("nas"), d.path().join("cache"), d.path().join("scratch"));
         let nas = store::nasfs::NasRoot::local_for_test(&root);
         let (c, p, at) = leading(d.path());
-        let held = Lease::take(&at).unwrap();
+        let held = Lease::take(&at, "answers").unwrap();
         held.ours().unwrap();
-        assert!(c.shared.lock().unwrap().small.answers.is_some());
+        assert!(c.shared.lock().unwrap().small.leases.contains_key("answers"));
         let taken = store::testkit::Signal::new();
         let (at2, t) = (at.clone(), taken.clone());
         let waiter = std::thread::spawn(move || {
-            let l = Lease::take(&at2).unwrap();
+            let l = Lease::take(&at2, "answers").unwrap();
             t.set();
             drop(l);
         });
@@ -1659,17 +1519,17 @@ mod tests {
         drop(held);
         taken.wait("given back: taken by the next");
         waiter.join().unwrap();
-        assert!(c.shared.lock().unwrap().small.answers.is_none());
+        assert!(c.shared.lock().unwrap().small.leases.is_empty());
         // (A keep under it.)
         put(&cache.join("items/facts-2026-09-28.jsonl"), &qids(&["Q1"]));
         let k = items(&nas, &cache.join("items"), "2026-09-28").leased(Some(at.clone()));
         assert!(k.keep(&items_files(&cache.join("items"), "2026-09-28"), &scratch).unwrap());
-        assert!(c.shared.lock().unwrap().small.answers.is_none(), "given back");
+        assert!(c.shared.lock().unwrap().small.leases.is_empty(), "given back");
         assert!(!root.join("state/pool").exists(), "nothing on the NAS");
         // (No lead yet: the proxy answers 503, and a taker waits.)
         p.budget.set_lead(None);
         assert!(
-            matches!(ask(&at.proxy, jobrt::budget::LeaseOp::Take, "t"), Asked::Unreached(e) if e.starts_with("503"))
+            matches!(jobrt::budget::lease::ask(&at.proxy, "answers", jobrt::budget::LeaseOp::Take, "t"), jobrt::budget::lease::Asked::Unreached(e) if e.starts_with("503"))
         );
     }
 }

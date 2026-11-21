@@ -355,12 +355,16 @@ pub fn first_guess(unit_v: u32, costs: &BTreeMap<String, Cost>, step: &str, targ
 /// size: a z6 tile's or candidates' extract bytes, the 3D buildings' rows (crate::needs::OFFERED_BY),
 /// another step's predicted peak memory in MB where its plan derives one, else 0). A job
 /// takes as many as fit the batch length by their measured times (`pick_every`), but the lead's own planned
-/// job (`job`: its id), granted whole and to the lead alone (crate::agent::every::grants).
+/// job (`job`: its id), granted whole and to the lead alone, a portable step's to any member by fit
+/// (crate::agent::every::grants), with the arguments its plan chose that aren't a Mac's (`args`:
+/// content names, the pass's date; crate::agent::job_cmd builds its command from them on every Mac).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offer {
     pub step: String,
     pub targets: Vec<(String, String, u64)>,
     pub job: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 /// How a grant was sized, for its log line (`Shared::pack`): "; sized to N min at its Mac's
@@ -1106,7 +1110,7 @@ impl Shared {
                 lease: p.lease,
                 epoch: self.sched.leases.epoch,
                 ttl_s: TTL.as_secs(),
-                work: Granted::Job { step: p.step, targets: p.targets, pass: self.pass.clone() },
+                work: Granted::Job { step: p.step, targets: p.targets, pass: self.pass.clone(), args: p.args },
                 more: Vec::new(),
                 threads: p.threads,
                 peak_mb: p.mem_mb,
@@ -1919,9 +1923,16 @@ pub struct Grant {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Granted {
-    /// A job of the plan: its step, targets with keys, and the pass they're built from (the
-    /// worker's own view of the NAS may lag).
-    Job { step: String, targets: Vec<(String, String)>, pass: String },
+    /// A job of the plan: its step, targets with keys, the pass they're built from (the worker's
+    /// own view of the NAS may lag), and a portable own job's plan's arguments that aren't a Mac's
+    /// (`Offer::args`): its command is crate::agent::job_cmd's of them on whichever Mac.
+    Job {
+        step: String,
+        targets: Vec<(String, String)>,
+        pass: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+    },
     /// A task: what to run and fetch (task::Task::spec), its kind (task::Task::kind,
     /// crate::agent::steps::TASKS) and its predicted memory.
     Task { id: u64, task: serde_json::Value, task_kind: String, mem_mb: u64 },
@@ -3129,7 +3140,7 @@ impl Coordinator {
 
     /// `offer` with z6 tiles alone (target, key, extract bytes).
     pub fn offer_units(&self, pass: &str, units: Vec<(String, String, u64)>) {
-        self.offer(pass, vec![Offer { step: "unit".into(), targets: units, job: None }]);
+        self.offer(pass, vec![Offer { step: "unit".into(), targets: units, job: None, args: Vec::new() }]);
     }
 
     /// The build paused (how, by whom), or going on, as asked at `at` (unix seconds; an ask older
@@ -3663,12 +3674,18 @@ impl Coordinator {
         budgets::hold(&mut self.shared.lock().unwrap(), secs)
     }
 
-    /// The answers' lease asked of it in process, as `/pool/lease/answers`: on its disk before it
-    /// returns.
-    pub fn answers_lease(&self, op: jobrt::budget::LeaseOp, by: &str, token: &str) -> Result<jobrt::budget::LeaseSaid> {
+    /// NAS writer's lease `name` asked of it in process, as `/pool/lease/<name>`: on its disk before
+    /// it returns.
+    pub fn writer_lease(
+        &self,
+        name: &str,
+        op: jobrt::budget::LeaseOp,
+        by: &str,
+        token: &str,
+    ) -> Result<jobrt::budget::LeaseSaid> {
         let (said, keep) = {
             let mut s = self.shared.lock().unwrap();
-            (budgets::answers(&mut s, op, by, token)?, s.keep.clone())
+            (budgets::lease(&mut s, name, op, by, token)?, s.keep.clone())
         };
         anyhow::ensure!(keep.durable(keep.last()), "the lead's disk didn't take the change in time");
         Ok(said)
@@ -5388,7 +5405,7 @@ fn route(
                         thread_mb,
                         thread_covers: covered,
                         disk_mb: if n.cold { 0 } else { n.m.disk_mb },
-                        work: Granted::Job { step: o.step.clone(), targets: pick, pass },
+                        work: Granted::Job { step: o.step.clone(), targets: pick, pass, args: Vec::new() },
                         more: Vec::new(),
                         job: None,
                         plan: s.plan,
@@ -5846,16 +5863,17 @@ fn route(
             let secs = v["s"].as_u64().ok_or_else(|| anyhow::anyhow!("{{\"s\": <seconds>}}"))?;
             Ok((200, serde_json::json!({ "until_ms": budgets::hold(&mut shared.lock().unwrap(), secs)? })))
         }
-        "/pool/lease/answers" => {
-            // The answers' lease for a member's job, through its proxy: in the store before the
-            // answer.
+        p if p.starts_with("/pool/lease/") => {
+            // A NAS writer's lease for a member's job, through its proxy (`/pool/lease/<name>`,
+            // jobrt::budget::lease): in the store before the answer.
+            let name = &p["/pool/lease/".len()..];
             let v: serde_json::Value = serde_json::from_slice(body)?;
             let op = v["op"]
                 .as_str()
                 .and_then(jobrt::budget::LeaseOp::named)
                 .ok_or_else(|| anyhow::anyhow!("{{\"op\": \"take\" | \"renew\" | \"release\", …}}"))?;
             let (by, token) = (v["by"].as_str().unwrap_or_default(), v["token"].as_str().unwrap_or_default());
-            let said = budgets::answers(&mut shared.lock().unwrap(), op, by, token)?;
+            let said = budgets::lease(&mut shared.lock().unwrap(), name, op, by, token)?;
             Ok((200, serde_json::to_value(said)?))
         }
         "/pool/progress/release" => {
@@ -6694,7 +6712,7 @@ mod http {
             .route("/pool/handoff", any(json))
             .route("/pool/budget/take", any(json))
             .route("/pool/budget/hold", any(json))
-            .route("/pool/lease/answers", any(json))
+            .route("/pool/lease/{name}", any(json))
             .route("/pool/progress/release", any(json))
             .route("/pool/hold", any(json))
             .route("/pool/settings", any(json))
@@ -7538,7 +7556,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (c, port) = start_for_test(d.path(), "m4", "");
         let w = client::Client::at(vec![format!("http://127.0.0.1:{port}")], c.contact.token.clone(), "m1");
-        c.offer("p", vec![Offer { step: "unit".into(), targets: vec![("6/1/1".into(), "k".into(), 100)], job: None }]);
+        c.offer(
+            "p",
+            vec![Offer {
+                step: "unit".into(),
+                targets: vec![("6/1/1".into(), "k".into(), 100)],
+                job: None,
+                args: Vec::new(),
+            }],
+        );
         let ask = Ask {
             worker: "m1".into(),
             kind: "native".into(),
@@ -7595,7 +7621,15 @@ mod tests {
     }
 
     fn unit_offer(c: &Coordinator, target: &str) {
-        c.offer("p", vec![Offer { step: "unit".into(), targets: vec![(target.into(), "k".into(), 100)], job: None }]);
+        c.offer(
+            "p",
+            vec![Offer {
+                step: "unit".into(),
+                targets: vec![(target.into(), "k".into(), 100)],
+                job: None,
+                args: Vec::new(),
+            }],
+        );
     }
 
     /// docs/coordination.md §8, step 2: a member cut off from the lead for 3 h (no beat, no
@@ -8733,8 +8767,12 @@ mod tests {
         c.set_plan(n);
         c.offer_units("2026-09-28", units.clone());
         assert!(w.ask(&ask(4096)).unwrap().is_none(), "the plan begun before the cancel grants it not");
-        let own =
-            Offer { step: "pack".into(), targets: vec![("6/55/25".into(), "k".into(), 1)], job: Some("j".into()) };
+        let own = Offer {
+            step: "pack".into(),
+            targets: vec![("6/55/25".into(), "k".into(), 1)],
+            job: Some("j".into()),
+            args: Vec::new(),
+        };
         assert_eq!(c.shared.lock().unwrap().leases.unoffered(n, &own), None, "nor the lead's own job");
         // A restart keeps it while it matters: the offers of a plan no newer still leave it out.
         c.stop();
@@ -8837,6 +8875,67 @@ mod tests {
         assert_eq!(job_peak(crate::agent::seam::for_tests(), &costs, "slope-hi", "3/2/2", 3000), 3000);
     }
 
+    /// Task #1593 (docs/pool.md §7.10): a portable own job (names-todo) goes by fit to a member
+    /// whose ask names its step, on the lead's app, with its plan's arguments; never to an ask that
+    /// doesn't name it (an app from before portable jobs) nor to one on another app; one job of it
+    /// at a time; and a lead restarted while it runs keeps its lease, answers the member's beat, and
+    /// grants it to no one else.
+    #[test]
+    fn a_portable_own_job_goes_by_fit_to_a_member_that_names_it() {
+        let app = "20261121-1200-abcdef0";
+        let d = tempfile::tempdir().unwrap();
+        let (c, port) = start_for_test(&d.path().join("coord"), "m4", app);
+        let w = client::Client::at(vec![format!("http://127.0.0.1:{port}")], c.contact.token.clone(), "m1");
+        let args: Vec<String> =
+            ["--translations-index", "t.idx", "--descriptions-index", "d.idx"].map(String::from).into();
+        let key = "k names-todo";
+        let offer = Offer {
+            step: "names-todo".into(),
+            targets: vec![("names-todo".into(), key.into(), 0)],
+            job: Some(format!("names-todo {key}")),
+            args: args.clone(),
+        };
+        let cost = Cost {
+            peak_mb: 9300,
+            secs: 900,
+            v: cost_version("names-todo"),
+            sizes: [("threads".to_string(), 1)].into(),
+            ..Default::default()
+        };
+        c.add_costs_by(&[(cost_key("names-todo", "names-todo"), cost)], "m4");
+        c.add_disks(&[(cost_key("names-todo", "names-todo"), 7100)]);
+        c.offer("2026-10-01", vec![offer.clone()]);
+        let on = |worker: &str, can: &[&str], app: &str| Ask {
+            app: Some(app.to_string()),
+            can: can.iter().map(|s| s.to_string()).collect(),
+            ..every_ask(worker, "pack", 40_000, 40_000)
+        };
+        // (An ask not naming it, an app from before portable jobs: nothing.)
+        assert!(w.ask(&on("m1", &["pack"], app)).unwrap().is_none());
+        // (On another app: refused, whatever it names.)
+        assert!(w.ask(&on("m1", &["names-todo"], "20261120-1200-0000000")).is_err());
+        // (Naming it, on the lead's app, its room fitting: granted whole, with its arguments.)
+        let g = w.ask(&on("m1", &["pack", "names-todo"], app)).unwrap().expect("granted");
+        assert_eq!(g.job.as_deref(), Some("names-todo k names-todo"));
+        let Granted::Job { step, targets, pass, args: got } = &g.work else { panic!("a job: {:?}", g.work) };
+        assert_eq!(
+            (step.as_str(), targets.clone(), pass.as_str(), got.clone()),
+            ("names-todo", vec![("names-todo".to_string(), key.to_string())], "2026-10-01", args.clone())
+        );
+        // (One job of it at a time.)
+        let m2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
+        assert!(m2.ask(&on("m2", &["names-todo"], app)).unwrap().is_none());
+        // (The lead restarted while it runs.)
+        c.stop();
+        drop(c);
+        let (c, port) = start_for_test(&d.path().join("coord"), "m4", app);
+        c.offer("2026-10-01", vec![offer]);
+        let w = client::Client::at(vec![format!("http://127.0.0.1:{port}")], c.contact.token.clone(), "m1");
+        assert!(w.beat_told(g.lease, None, None, None).unwrap().0, "its lease kept");
+        let m2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
+        assert!(m2.ask(&on("m2", &["names-todo"], app)).unwrap().is_none(), "granted to no one else");
+    }
+
     #[test]
     fn an_agent_on_another_app_gets_no_work() {
         let d = tempfile::tempdir().unwrap();
@@ -8912,6 +9011,7 @@ mod tests {
                     ("10/256/352".into(), none("10/256/352"), 7000),
                 ],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let v = cost_version("terrain-deep");
@@ -9113,7 +9213,12 @@ mod tests {
         let (_d, c, w) = start();
         c.offer(
             "p",
-            vec![Offer { step: "peaks".into(), targets: vec![("6/1/1".into(), "k 6/1/1".into(), 2500)], job: None }],
+            vec![Offer {
+                step: "peaks".into(),
+                targets: vec![("6/1/1".into(), "k 6/1/1".into(), 2500)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         let g = w.ask(&Ask { can: vec!["peaks".into()], ..ask(8192) }).unwrap().unwrap();
         // A cold start: no target of its step measured.
@@ -9300,6 +9405,7 @@ mod tests {
             step: "peaks".into(),
             targets: ts.iter().map(|(t, m)| (t.to_string(), format!("k {t}"), *m)).collect(),
             job: None,
+            args: Vec::new(),
         };
         c.offer("p", vec![o(&[("6/1/1", 2500)], 1)]);
         let can = |mem: u64| Ask { can: vec!["peaks".into()], ..ask(mem) };
@@ -9400,7 +9506,12 @@ mod tests {
         let (_d, c, w) = start();
         c.offer(
             "p",
-            vec![Offer { step: "peaks".into(), targets: vec![("6/1/1".into(), "k".into(), 2500)], job: None }],
+            vec![Offer {
+                step: "peaks".into(),
+                targets: vec![("6/1/1".into(), "k".into(), 2500)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         c.add_floors(&[(cost_key("peaks", "6/1/1"), Floor { mb: 43_000, alone: true, v: cost_version("peaks") })]);
         assert_eq!(mem_of(&c, "peaks", "6/1/1"), Some(43_000));
@@ -9530,7 +9641,12 @@ mod tests {
     fn a_cold_start_known_by_an_old_floor_alone_waits_for_a_mac_with_its_room() {
         let (_d, c, w) = start();
         let old = cost_version("peaks").wrapping_add(1);
-        let offer = |t: &str| Offer { step: "peaks".into(), targets: vec![(t.into(), format!("k {t}"), 0)], job: None };
+        let offer = |t: &str| Offer {
+            step: "peaks".into(),
+            targets: vec![(t.into(), format!("k {t}"), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![offer("6/1/1")]);
         let can = |mem: u64| Ask { can: vec!["peaks".into()], ..ask(mem) };
         c.add_floors(&[(cost_key("peaks", "6/1/1"), Floor { mb: 10_900, alone: true, v: old })]);
@@ -9636,6 +9752,7 @@ mod tests {
                                     })
                                     .collect(),
                                 job: None,
+                                args: Vec::new(),
                             }
                         })
                         .collect();
@@ -9790,6 +9907,7 @@ mod tests {
                                 })
                                 .collect(),
                             job: None,
+                            args: Vec::new(),
                         })
                         .collect();
                     a.offer("p", offers.clone());
@@ -9911,7 +10029,12 @@ mod tests {
         let m2 = client::Client::at(vec![port], c.contact.token.clone(), "m2");
         c.offer(
             "2026-09-01",
-            vec![Offer { step: "slope-hi".into(), targets: vec![("3/2/2".into(), "k".into(), 100)], job: None }],
+            vec![Offer {
+                step: "slope-hi".into(),
+                targets: vec![("3/2/2".into(), "k".into(), 100)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         c.offer_resume(Some((
             "m1".into(),
@@ -9919,6 +10042,7 @@ mod tests {
                 step: "osm-pass".into(),
                 targets: vec![("2026-10-01".into(), "sources/osm/2026-10-01/planet.osm.pbf".into(), 0)],
                 job: None,
+                args: Vec::new(),
             },
         )));
         let can = |steps: &[&str]| Ask { can: steps.iter().map(|s| s.to_string()).collect(), ..ask(4096) };
@@ -9928,7 +10052,7 @@ mod tests {
         assert_eq!(w_step(&m1, &can(&["slope-hi"])).as_deref(), Some("slope-hi 3/2/2"));
         // Asking for it: granted whole, its pass the job's.
         let g = m1.ask(&can(&["osm-pass", "slope-hi"])).unwrap().unwrap();
-        let Granted::Job { step, targets, pass } = g.work else { panic!("a job") };
+        let Granted::Job { step, targets, pass, .. } = g.work else { panic!("a job") };
         assert_eq!((step.as_str(), pass.as_str()), ("osm-pass", "2026-10-01"));
         assert_eq!(targets, vec![("2026-10-01".to_string(), "sources/osm/2026-10-01/planet.osm.pbf".to_string())]);
         // Held by its lease: not granted twice.
@@ -9998,6 +10122,7 @@ mod tests {
                 step: step.into(),
                 targets: ts.iter().map(|(t, _)| (t.to_string(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
     }
@@ -10120,6 +10245,7 @@ mod tests {
                 step: step.into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
     }
@@ -10217,6 +10343,7 @@ mod tests {
             step: step.into(),
             targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
             job: Some(format!("{step} 6/1/1")),
+            args: Vec::new(),
         };
         c.offer("p", vec![own("rail-feeds"), own("bld-fetch")]);
         let a = Ask {
@@ -10342,6 +10469,7 @@ mod tests {
                 step: "slope-deep".into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         let ask = |w: &str| every_ask(w, "slope-deep", 64_000, 100_000);
@@ -10387,6 +10515,7 @@ mod tests {
             step: "slope-deep".into(),
             targets: offer.map(|i| (t(i), format!("k {i}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         };
         c.offer("p", vec![o.clone()]);
         (d, c, o)
@@ -10502,6 +10631,7 @@ mod tests {
             step: step.into(),
             targets: vec![(t.into(), format!("k {t}"), 0)],
             job: None,
+            args: Vec::new(),
         };
         c.offer("p", vec![offer("slope-hi", "6/1/1"), offer("terrain-hi", "6/2/1")]);
         let heavy = every_ask("m1", "slope-hi", 64_000, 100_000);
@@ -10568,8 +10698,12 @@ mod tests {
         // not known.)
         ran_before(&c, "bld-fetch");
         let fetch = c.hold("bld-fetch", &[("bld-fetch".into(), "k".into())]).expect("taken over");
-        let offer =
-            Offer { step: "terrain-hi".into(), targets: vec![("6/2/1".into(), "k 6/2/1".into(), 0)], job: None };
+        let offer = Offer {
+            step: "terrain-hi".into(),
+            targets: vec![("6/2/1".into(), "k 6/2/1".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![offer]);
         let a = every_ask("m4", "terrain-hi", 64_000, 100_000);
         let moved = |b: u64| crate::agent::jobs::Live {
@@ -10674,6 +10808,7 @@ mod tests {
                     step: step.into(),
                     targets: vec![(step.into(), "k".into(), 0)],
                     job: Some(format!("{step} {step}")),
+                    args: Vec::new(),
                 },
             );
             c.offer("p", offers);
@@ -10716,6 +10851,7 @@ mod tests {
             step: step.into(),
             targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         };
         let grants = |w: &client::Client, a: &Ask| -> Vec<(u64, String)> {
             let Some(mut g) = w.ask(a).unwrap() else { return Vec::new() };
@@ -10792,6 +10928,7 @@ mod tests {
             step: step.into(),
             targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         };
         let grants = |w: &client::Client, a: &Ask| -> Vec<(u64, String)> {
             let Some(mut g) = w.ask(a).unwrap() else { return Vec::new() };
@@ -10889,6 +11026,7 @@ mod tests {
             step: step.into(),
             targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         };
         let grants = |w: &client::Client, a: &Ask| -> Vec<(u64, String)> {
             let Some(mut g) = w.ask(a).unwrap() else { return Vec::new() };
@@ -11092,6 +11230,7 @@ mod tests {
             step: step.into(),
             targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         };
         let grants = |w: &client::Client, a: &Ask| -> Vec<(u64, String)> {
             let Some(mut g) = w.ask(a).unwrap() else { return Vec::new() };
@@ -11172,6 +11311,7 @@ mod tests {
             step: step.into(),
             targets: targets.iter().map(|t| (t.to_string(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         }
     }
 
@@ -11272,6 +11412,7 @@ mod tests {
                 step: "terrain-water".into(),
                 targets: vec![("terrain-water".into(), "k".into(), 0)],
                 job: Some("terrain-water terrain-water".into()),
+                args: Vec::new(),
             },
         );
         c.offer("p", offers);
@@ -11449,6 +11590,7 @@ mod tests {
             step: "inputs".into(),
             targets: vec![(format!("inputs/{unit}"), "k".into(), 0)],
             job: Some(format!("inputs inputs/{unit}")),
+            args: Vec::new(),
         };
         let v = cost_version("inputs");
         for (mb, alone, beside) in [(340, true, true), (90_000, true, false), (340, false, true)] {
@@ -11514,6 +11656,7 @@ mod tests {
             step: "inputs".into(),
             targets: vec![("inputs/regions".into(), "k".into(), 0)],
             job: Some("inputs inputs/regions".into()),
+            args: Vec::new(),
         };
         c.offer("p", vec![own]);
     }
@@ -11589,7 +11732,12 @@ mod tests {
             let s = c.shared.lock().unwrap();
             assert_eq!(s.sched.start_threads("slope-hi", ["6/1/1"]), 2);
             assert_eq!(s.sched.measured("slope-hi", "6/1/1").map(|m| m.mem_mb), Some(9_180));
-            let one = Offer { step: "slope-hi".into(), targets: vec![("6/1/1".into(), "k".into(), 0)], job: None };
+            let one = Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/1/1".into(), "k".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            };
             !s.pick_every(&one, &every_ask("m1", "slope-hi", 30_000, 100_000), s.now()).is_empty()
         };
         assert!(!picks_m1(5_000), "m2's: sooner there, its room fitting it on 1 thread");
@@ -11606,6 +11754,7 @@ mod tests {
             step: "rail".into(),
             targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
             job: Some("rail 6/1/1".into()),
+            args: Vec::new(),
         };
         c.offer("p", vec![own]);
         let a = Ask { can: vec!["rail".into()], ..every_ask("m4", "rail", 64_000, 100_000) };
@@ -11633,6 +11782,7 @@ mod tests {
                 step: "redo".into(),
                 targets: targets.iter().map(|(t, k)| (t.clone(), k.clone(), 0)).collect(),
                 job: Some("redo a-test".into()),
+                args: Vec::new(),
             };
             c.offer("p", vec![own.clone()]);
             let a = Ask { want: 4, can: vec!["redo".into()], ..every_ask("m4", "redo", 64_000, 100_000) };
@@ -11751,7 +11901,12 @@ mod tests {
         // (5.75 GB read in 120 s: 48 MB/s, about half the NAS.)
         pack(&c, &[("threads", 1), ("bytes", 6 << 30), ("nas_read", 5_750_000_000), ("nas_secs", 120)]);
         let mut offers = c.shared.lock().unwrap().offers.clone();
-        offers.push(Offer { step: "pack".into(), targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)], job: None });
+        offers.push(Offer {
+            step: "pack".into(),
+            targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        });
         c.offer("p", offers);
         let m = Ask { want: 1, can: vec!["pack".into()], ..every_ask("m1", "pack", 64_000, 100_000) };
         assert_eq!(all_granted(&w, &m), [["6/2/2"]]);
@@ -11784,6 +11939,7 @@ mod tests {
                 step: "rail".into(),
                 targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
                 job: Some("rail 6/1/1".into()),
+                args: Vec::new(),
             }],
         );
         let a = Ask { can: vec!["rail".into()], ..every_ask("m4", "rail", 64_000, 100_000) };
@@ -11824,6 +11980,7 @@ mod tests {
             step: "rail".into(),
             targets: vec![(t.into(), format!("k {t}"), 0)],
             job: Some(format!("rail {t}")),
+            args: Vec::new(),
         };
         c.offer("p", vec![own("6/1/1"), own("6/1/2")]);
         let a = Ask { want: 2, can: vec!["rail".into()], ..every_ask("m4", "rail", 64_000, 100_000) };
@@ -11915,9 +12072,18 @@ mod tests {
         let (a1, a2) = (every_ask("m1", "pack", 4096, 10_000), every_ask("m2", "pack", 4096, 10_000));
         assert!(w1.ask(&a1).unwrap().is_none() && w2.ask(&a2).unwrap().is_none());
         c.set_placement(Some(placement(&[])));
-        let all =
-            Offer { step: "pack".into(), targets: ts.iter().map(|t| (t.clone(), "k".into(), 0)).collect(), job: None };
-        let one = |t: &str| Offer { step: "pack".into(), targets: vec![(t.to_string(), "k".into(), 0)], job: None };
+        let all = Offer {
+            step: "pack".into(),
+            targets: ts.iter().map(|t| (t.clone(), "k".into(), 0)).collect(),
+            job: None,
+            args: Vec::new(),
+        };
+        let one = |t: &str| Offer {
+            step: "pack".into(),
+            targets: vec![(t.to_string(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         let each = |c: &Coordinator, a: &Ask| {
             let s = c.shared.lock().unwrap();
             let now = s.now();
@@ -12022,6 +12188,7 @@ mod tests {
             step: "rail".into(),
             targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
             job: Some("rail 6/1/1".into()),
+            args: Vec::new(),
         });
         c.offer("p", offers);
         let w2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
@@ -12157,6 +12324,7 @@ mod tests {
             step: "gc".into(),
             targets: vec![("gc".into(), String::new(), 0)],
             job: Some("gc".into()),
+            args: Vec::new(),
         });
         c.offer("p", offers);
         let m = Ask { want: 1, ..every_ask("m1", "slope-hi", 64_000, 100_000) };
@@ -12266,6 +12434,7 @@ mod tests {
             step: "gc".into(),
             targets: vec![("gc".into(), String::new(), 0)],
             job: Some("gc".into()),
+            args: Vec::new(),
         });
         c.offer("p", offers);
         let g1 = w.ask(&Ask { want: 1, ..every_ask("m1", "slope-hi", 64_000, 100_000) }).unwrap().expect("slope-hi");
@@ -12305,6 +12474,7 @@ mod tests {
             step: "gc".into(),
             targets: vec![("gc".into(), String::new(), 0)],
             job: Some("gc".into()),
+            args: Vec::new(),
         });
         c.offer("p", offers);
         let g1 = w.ask(&Ask { want: 1, ..every_ask("m1", "slope-hi", 64_000, 100_000) }).unwrap().expect("slope-hi");
@@ -12354,6 +12524,7 @@ mod tests {
             step: step.into(),
             targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
             job: Some(format!("{step} 6/1/1")),
+            args: Vec::new(),
         };
         let a = |step: &str| Ask { want: 1, can: vec![step.into()], ..every_ask("m4", step, 64_000, 100_000) };
         c.offer("p", vec![own("rail")]);
@@ -12395,6 +12566,7 @@ mod tests {
             step: "rail".into(),
             targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
             job: Some("rail 6/1/1".into()),
+            args: Vec::new(),
         };
         c.offer("p", vec![own]);
         let a = Ask { can: vec!["rail".into()], ..every_ask("m4", "rail", 64_000, 100_000) };
@@ -12719,6 +12891,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
     }
@@ -12792,6 +12965,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         {
@@ -12824,7 +12998,12 @@ mod tests {
         by_threads(&c, 12);
         c.offer_resume(Some((
             "m1".into(),
-            Offer { step: "slope-hi".into(), targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)], job: None },
+            Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            },
         )));
         let a = Ask {
             cores: 14,
@@ -13013,6 +13192,7 @@ mod tests {
                     step: "slope-hi".into(),
                     targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                     job: None,
+                    args: Vec::new(),
                 }],
             );
             (d, c, w, clock)
@@ -13142,6 +13322,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         let ask = |busy: u32, leases: Vec<u64>| Ask {
@@ -13263,6 +13444,7 @@ mod tests {
             step: "depth".into(),
             targets: vec![(format!("6/1/{i}"), format!("k 6/1/{i}"), 0)],
             job: None,
+            args: Vec::new(),
         };
         let filled = |c: &Coordinator| {
             packable(c, "depth", 6, Some(1));
@@ -13319,6 +13501,7 @@ mod tests {
             step: "depth".into(),
             targets: vec![(format!("6/1/{i}"), format!("k 6/1/{i}"), 0)],
             job: None,
+            args: Vec::new(),
         };
         for (disk, want) in [(40_000, 30_100), (10_050, 100)] {
             let (_d, c, w, _clock) = every((0, 0));
@@ -13671,13 +13854,18 @@ mod tests {
         assert_eq!((h.rule, h.words.as_str()), (sched::Rule::Empty, sched::EMPTY));
         // The lead's own planned jobs: not a member's, named by step, once each.
         let key = |t: &str| (t.to_string(), "k".to_string(), 0);
-        let own = |step: &str, id: &str| Offer { step: step.into(), targets: vec![key("a")], job: Some(id.into()) };
-        c.offer("p", vec![own("names-todo", "j1"), own("rail", "j2"), own("pack", "j3"), own("pack", "j4")]);
+        let own = |step: &str, id: &str| Offer {
+            step: step.into(),
+            targets: vec![key("a")],
+            job: Some(id.into()),
+            args: Vec::new(),
+        };
+        c.offer("p", vec![own("inputs", "j1"), own("rail", "j2"), own("pack", "j3"), own("pack", "j4")]);
         let h = ask(&c);
         assert_eq!(h.rule, sched::Rule::Away);
-        assert_eq!(h.words, "3 steps offered are the lead's alone: names-todo, rail, pack");
+        assert_eq!(h.words, "3 steps offered are the lead's alone: inputs, rail, pack");
         // A step offered to every member that this Mac doesn't run.
-        let slope = Offer { step: "slope-hi".into(), targets: vec![key("6/1/1")], job: None };
+        let slope = Offer { step: "slope-hi".into(), targets: vec![key("6/1/1")], job: None, args: Vec::new() };
         c.offer("p", vec![slope.clone()]);
         let h = ask(&c);
         assert_eq!((h.rule, h.words.as_str()), (sched::Rule::Away, "1 step offered isn't one this Mac runs: slope-hi"));
@@ -13725,7 +13913,12 @@ mod tests {
     fn a_done_plan_says_its_targets_are_done_not_the_room() {
         let (_d, c, w, _clock) = every((0, 0));
         let a = every_ask("m1", "available", 24_000, 50_000);
-        let o = Offer { step: "available".into(), targets: vec![("terrain".into(), "k".into(), 0)], job: None };
+        let o = Offer {
+            step: "available".into(),
+            targets: vec![("terrain".into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![o]);
         c.shared.lock().unwrap().done.insert(("available".into(), "terrain".into()), "k".into());
         assert!(w.ask(&a).unwrap().is_none());
@@ -13745,7 +13938,12 @@ mod tests {
         let (_d, c, w, _clock) = every((0, 0));
         c.set_epoch(1);
         let a = every_ask("m1", "available", 24_000, 50_000);
-        let o = Offer { step: "available".into(), targets: vec![("terrain".into(), "k".into(), 0)], job: None };
+        let o = Offer {
+            step: "available".into(),
+            targets: vec![("terrain".into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![o]);
         let g = w.ask(&a).unwrap().expect("granted");
         let done = Some(("available".to_string(), vec![("terrain".to_string(), "k".to_string())]));
@@ -13786,8 +13984,12 @@ mod tests {
     fn a_hand_off_refused_every_time_backs_off_and_is_flagged() {
         let (_d, c, w, _clock) = every((0, 0));
         c.set_epoch(1);
-        let offer =
-            |k: &str| Offer { step: "available".into(), targets: vec![("terrain".into(), k.into(), 0)], job: None };
+        let offer = |k: &str| Offer {
+            step: "available".into(),
+            targets: vec![("terrain".into(), k.into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![offer("k")]);
         let refused = |g: &Grant| crate::pool::records::Again {
             member: "m-000000000000000b".into(),
@@ -13941,8 +14143,12 @@ mod tests {
     fn a_lead_restart_keeps_the_holds_and_refusals_its_history_says() {
         let (d, c, w, _clock) = every((0, 0));
         c.set_epoch(1);
-        let offer =
-            |step: &str, t: &str| Offer { step: step.into(), targets: vec![(t.into(), "k".into(), 0)], job: None };
+        let offer = |step: &str, t: &str| Offer {
+            step: step.into(),
+            targets: vec![(t.into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![offer("available", "terrain"), offer("pack", "6/1/1")]);
         let member = "m-000000000000000b";
         let refused = |job: jobrt::jobid::JobId, t: &str| crate::pool::records::Again {
@@ -14204,7 +14410,12 @@ mod tests {
         assert_eq!(notes, [said]);
         c.offer(
             "p",
-            vec![Offer { step: "pack".into(), targets: vec![("6/9/9".into(), "k 6/9/9".into(), 0)], job: None }],
+            vec![Offer {
+                step: "pack".into(),
+                targets: vec![("6/9/9".into(), "k 6/9/9".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         assert!(w2.ask(&every_ask("m2", "pack", 24_000, 50_000)).unwrap().is_none());
         let why = c.refusals()["m2"].clone();
@@ -14353,8 +14564,12 @@ mod tests {
     fn a_page_s_retry_holds_across_a_lead_restart() {
         let (d, c, w, _clock) = every((0, 0));
         c.set_epoch(1);
-        let offer =
-            |step: &str, t: &str| Offer { step: step.into(), targets: vec![(t.into(), "k".into(), 0)], job: None };
+        let offer = |step: &str, t: &str| Offer {
+            step: step.into(),
+            targets: vec![(t.into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![offer("pack", "6/1/1"), offer("pack", "6/1/2"), offer("pack", "6/1/3")]);
         let w2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
         // (Each failed in turn: one held, the next ask is granted the next.)
@@ -14430,7 +14645,12 @@ mod tests {
         // (Listed first, as the plan lists a region's slope ahead of what it reads: task #909.)
         offers.insert(
             0,
-            Offer { step: "slope-hi".into(), targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)], job: None },
+            Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            },
         );
         c.offer("p", offers);
     }
@@ -14461,7 +14681,12 @@ mod tests {
         ran_before(&c, "slope-hi");
         c.offer(
             "p",
-            vec![Offer { step: "slope-hi".into(), targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)], job: None }],
+            vec![Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         assert_eq!(all_granted(&w, &a(provisional / 2)), [["6/2/2"]]);
         // Measured jobs beside a running cold start, by its provisional need.
@@ -14473,7 +14698,12 @@ mod tests {
     /// most one cold start on a Mac: two cold steps asked for by the same Mac, one granted.
     #[test]
     fn a_never_measured_step_runs_alone_and_one_cold_start_a_mac() {
-        let lo = || Offer { step: "lo".into(), targets: vec![("3/1/1".into(), "k 3/1/1".into(), 0)], job: None };
+        let lo = || Offer {
+            step: "lo".into(),
+            targets: vec![("3/1/1".into(), "k 3/1/1".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         let a = Ask {
             want: 4,
             can: vec!["trees".into(), "slope-hi".into(), "terrain-hi".into(), "lo".into()],
@@ -14498,7 +14728,12 @@ mod tests {
         let (_d, c, w, _clock) = every((0, 0));
         ran_before(&c, "slope-hi");
         ran_before(&c, "terrain-hi");
-        let cold = |step: &str| Offer { step: step.into(), targets: vec![("6/2/2".into(), "k".into(), 0)], job: None };
+        let cold = |step: &str| Offer {
+            step: step.into(),
+            targets: vec![("6/2/2".into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         c.offer("p", vec![cold("slope-hi"), cold("terrain-hi")]);
         assert_eq!(all_granted(&w, &a).len(), 1, "one cold start a Mac");
         let why = c.refusals().into_values().collect::<Vec<_>>().join("; ");
@@ -14516,7 +14751,12 @@ mod tests {
             can: vec!["trees".into(), "terrain-hi".into()],
             ..every_ask("m1", "trees", 64_000, 100_000)
         };
-        let cold = Offer { step: "terrain-hi".into(), targets: vec![("6/2/2".into(), "k".into(), 0)], job: None };
+        let cold = Offer {
+            step: "terrain-hi".into(),
+            targets: vec![("6/2/2".into(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         // Beside a measured job: not granted (cores).
         let (_d, c, w, _clock) = every((0, 0));
         packable(&c, "trees", 1, Some(2));
@@ -14552,6 +14792,7 @@ mod tests {
             step: "pyramids-fill".into(),
             targets: vec![("6/55/23".into(), "k 6/55/23".into(), OLDER_MB)],
             job: Some("pyramids-fill 6/55/23".into()),
+            args: Vec::new(),
         }];
         offers.extend(c.shared.lock().unwrap().offers.clone());
         c.offer("p", offers);
@@ -14578,6 +14819,7 @@ mod tests {
             step: step.into(),
             targets: vec![(t.into(), format!("k {t}"), 0)],
             job: Some(format!("{step} {t}")),
+            args: Vec::new(),
         };
         let a = Ask {
             want: 2,
@@ -14685,7 +14927,12 @@ mod tests {
         ran_before(&c, "slope-hi");
         c.offer(
             "p",
-            vec![Offer { step: "slope-hi".into(), targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)], job: None }],
+            vec![Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         assert_eq!(all_granted(&w, &a(0)), [["6/2/2"]]);
         packable(&c, "trees", 4, Some(2));
@@ -14721,7 +14968,12 @@ mod tests {
         let _i = c.hold("inputs", &[("6/1/1".into(), "k 6/1/1".into())]).unwrap();
         c.offer(
             "p",
-            vec![Offer { step: "slope-hi".into(), targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)], job: None }],
+            vec![Offer {
+                step: "slope-hi".into(),
+                targets: vec![("6/2/2".into(), "k 6/2/2".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         let a = Ask { want: 11, can: vec!["slope-hi".into()], ..every_ask("m4", "slope-hi", 40_000, 400_000) };
         let g = c.ask_own(&a, &BTreeSet::new(), 0).expect("slope beside the input check");
@@ -14755,11 +15007,17 @@ mod tests {
         }
         let offers = || {
             vec![
-                Offer { step: "pack".into(), targets: vec![("6/1/1".into(), "k".into(), 0)], job: None },
+                Offer {
+                    step: "pack".into(),
+                    targets: vec![("6/1/1".into(), "k".into(), 0)],
+                    job: None,
+                    args: Vec::new(),
+                },
                 Offer {
                     step: "slope-hi".into(),
                     targets: ["3/1/1", "3/1/2", "3/1/3"].iter().map(|t| (t.to_string(), format!("k {t}"), 0)).collect(),
                     job: None,
+                    args: Vec::new(),
                 },
             ]
         };
@@ -14819,6 +15077,7 @@ mod tests {
             step: "slope-hi".into(),
             targets: ["3/1/1", "3/1/2", "3/1/3"].iter().map(|t| (t.to_string(), format!("k {t}"), 0)).collect(),
             job: None,
+            args: Vec::new(),
         }];
         let a = Ask { can: vec!["slope-hi".into()], ..every_ask("m1", "slope-hi", 4096, 10_000) };
         c.set_placement(Some(placement(&[("slope-hi", 0)])));
@@ -14923,7 +15182,15 @@ mod tests {
         let cost = Cost { peak_mb: 500, secs: 60, v: cost_version("pack"), sizes, ..Default::default() };
         c.add_costs_by(&[(cost_key("pack", "6/1/1"), cost)], "m1");
         c.add_disks(&[(cost_key("pack", "6/1/1"), 10)]);
-        c.offer("p", vec![Offer { step: "pack".into(), targets: vec![("6/1/1".into(), "k".into(), 0)], job: None }]);
+        c.offer(
+            "p",
+            vec![Offer {
+                step: "pack".into(),
+                targets: vec![("6/1/1".into(), "k".into(), 0)],
+                job: None,
+                args: Vec::new(),
+            }],
+        );
         let a = Ask { want: 2, ..every_ask("m1", "pack", 4096, 10_000) };
         assert_eq!(granted(&w, &a), ["6/1/1"]);
         // (Another app's ask: refused before any packing.)
@@ -15323,7 +15590,7 @@ mod tests {
             "m4",
         );
         let ts = ["6/1/1", "6/1/2"].map(|t| (t.to_string(), format!("k {t}"), 0)).to_vec();
-        c.offer("p", vec![Offer { step: "rail".into(), targets: ts, job: Some("rail 6/1".into()) }]);
+        c.offer("p", vec![Offer { step: "rail".into(), targets: ts, job: Some("rail 6/1".into()), args: Vec::new() }]);
         let lead = {
             let mut s = c.shared.lock().unwrap();
             (s.nas, s.nas_own) = (Some(limits), Some(limits));
@@ -15468,7 +15735,12 @@ mod tests {
         // (Both asking lately: nothing offered yet.)
         let (a1, a2) = (every_ask("m1", "pack", 4096, 10_000), every_ask("m2", "pack", 4096, 10_000));
         assert!(w1.ask(&a1).unwrap().is_none() && w2.ask(&a2).unwrap().is_none());
-        let one = |t: &str| Offer { step: "pack".into(), targets: vec![(t.to_string(), "k".into(), 0)], job: None };
+        let one = |t: &str| Offer {
+            step: "pack".into(),
+            targets: vec![(t.to_string(), "k".into(), 0)],
+            job: None,
+            args: Vec::new(),
+        };
         let picks = |c: &Coordinator| -> Vec<(bool, bool)> {
             let s = c.shared.lock().unwrap();
             let now = s.now();
@@ -15510,6 +15782,7 @@ mod tests {
                 step: "pack".into(),
                 targets: ts[20..].iter().map(|t| (t.clone(), "k".into(), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         assert!(w1.ask(&a1).unwrap().is_some());
@@ -17330,7 +17603,12 @@ mod tests {
         lead.add_timings(&jobrt::timings::RunRec::default());
         lead.offer(
             "2026-10-31",
-            vec![Offer { step: "slope-hi".into(), targets: vec![("3/2/2".into(), "k".into(), 100)], job: None }],
+            vec![Offer {
+                step: "slope-hi".into(),
+                targets: vec![("3/2/2".into(), "k".into(), 100)],
+                job: None,
+                args: Vec::new(),
+            }],
         );
         let w = client::Client::at(lead.contact.urls.clone(), lead.contact.token.clone(), "m1");
         assert!(w.ask(&ask).unwrap().is_some());

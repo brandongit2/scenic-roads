@@ -71,7 +71,7 @@ impl Lead for FakeLead {
         *h = (*h).max(self.clock.now_ms() + secs * 1000);
         Ok(())
     }
-    fn answers(&self, _: LeaseOp, _: &str, _: &str) -> Result<LeaseSaid, String> {
+    fn lease(&self, _: &str, _: LeaseOp, _: &str, _: &str) -> Result<LeaseSaid, String> {
         Err("not this test's".into())
     }
 }
@@ -211,7 +211,7 @@ fn nothing_is_taken_before_a_lead_is_given() {
     }
     assert!(a.away().is_some_and(|e| e.contains("no lead")), "{:?}", a.away());
     assert!(!a.hold(5), "a hold with no lead: this Mac alone");
-    assert!(a.answers(LeaseOp::Take, "x", "t").is_err());
+    assert!(a.lease("answers", LeaseOp::Take, "x", "t").is_err());
     let lead = fake_lead(&clock);
     a.set_lead(Some(lead.clone()));
     t.join().unwrap();

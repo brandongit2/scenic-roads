@@ -111,6 +111,9 @@ pub struct Cfg {
     /// How many times its step's time a job takes on each Mac named (its way to the NAS slower:
     /// the same bytes over the longer time, its NAS weight that much less); one not named, once.
     pub pace: BTreeMap<&'static str, u64>,
+    /// The members' asks name the portable own jobs' steps (crate::agent::every::PORTABLE), as an
+    /// app with them does; false: as an app from before them.
+    pub members_name: bool,
 }
 
 /// What a run did.
@@ -135,6 +138,8 @@ pub struct Run {
     /// The steps the lead ran a job of, and the members.
     pub lead_steps: BTreeSet<String>,
     pub member_steps: BTreeSet<String>,
+    /// The portable own jobs granted (the Mac, the step, the grant's arguments).
+    pub portable: Vec<(&'static str, String, Vec<String>)>,
     /// The steps that ran beside each other on a Mac (its name, the two steps in order).
     pub beside: BTreeSet<(&'static str, String, String)>,
     /// The most disk a job of each step was granted with (MB, crate::coord::Grant::disk_mb).
@@ -197,6 +202,16 @@ fn halo_of(t: &str, halo: usize) -> usize {
 
 fn is_halo(step: &str) -> bool {
     crate::needs::HALO_STEPS.contains(&step)
+}
+
+/// A portable step's own job's plan's arguments for target `t` (crate::agent::every::PORTABLE, as
+/// the agent's `offer_plan` offers them: crate::coord::Offer::args); none for another step's.
+fn portable_args(step: &str, t: &str) -> Vec<String> {
+    if every::portable(step) {
+        vec!["--index".into(), format!("of {t}")]
+    } else {
+        Vec::new()
+    }
 }
 
 /// What job `j` has written on its Mac's disk by `t` (MB): its disk spread evenly over its run.
@@ -310,10 +325,14 @@ fn run_with(cfg: &Cfg, reserve: bool) -> Result<Run, String> {
             cfg.member_slots
         }
     };
+    // (What a member's ask names: the offered steps and the portable own jobs' (`Cfg::members_name`),
+    // as the agent's `member_grants` asks.)
     let offered_steps: Vec<String> = cfg
         .steps
         .iter()
-        .filter(|s| every::offered(crate::agent::seam::for_tests(), s.name))
+        .filter(|s| {
+            every::offered(crate::agent::seam::for_tests(), s.name) || (every::portable(s.name) && cfg.members_name)
+        })
         .map(|s| s.name.to_string())
         .collect();
     let mut done: BTreeSet<(String, String)> = BTreeSet::new();
@@ -404,14 +423,18 @@ fn run_with(cfg: &Cfg, reserve: bool) -> Result<Run, String> {
                         for t in targets {
                             by.entry(halo_of(&t.0, cfg.halo)).or_default().push(t);
                         }
-                        by.into_values().map(|targets| Offer { step: s.name.into(), targets, job: None }).collect()
+                        by.into_values()
+                            .map(|targets| Offer { step: s.name.into(), targets, job: None, args: Vec::new() })
+                            .collect()
                     } else if every::offered(crate::agent::seam::for_tests(), s.name) {
-                        vec![Offer { step: s.name.into(), targets: targets.collect(), job: None }]
+                        vec![Offer { step: s.name.into(), targets: targets.collect(), job: None, args: Vec::new() }]
                     } else {
+                        // (A portable step's own job with its plan's arguments: `portable_args`.)
                         targets
                             .map(|t| Offer {
                                 step: s.name.into(),
                                 job: Some(format!("{} {}", s.name, t.0)),
+                                args: portable_args(s.name, &t.0),
                                 targets: vec![t],
                             })
                             .collect()
@@ -509,7 +532,10 @@ fn run_with(cfg: &Cfg, reserve: bool) -> Result<Run, String> {
             if is_halo(step) && targets.iter().any(|t| halo_of(t, cfg.halo) != halo_of(&targets[0], cfg.halo)) {
                 return Err(format!("{} placed {step} {targets:?}, past one halo", cfg.macs[k].name));
             }
-            if k > 0 && (!every::offered(crate::agent::seam::for_tests(), step) || every::LEAD_ONLY.contains(&step)) {
+            if k > 0
+                && ((!every::offered(crate::agent::seam::for_tests(), step) && !every::portable(step))
+                    || every::LEAD_ONLY.contains(&step))
+            {
                 return Err(format!("{} (a member) placed {step}, kept to the lead", cfg.macs[k].name));
             }
             if cold && running[k].iter().any(|j| j.cold) {
@@ -644,11 +670,17 @@ fn run_with(cfg: &Cfg, reserve: bool) -> Result<Run, String> {
             let more = std::mem::take(&mut g.more);
             let mut all = true;
             for g in std::iter::once(g).chain(more) {
-                let Granted::Job { step, targets, .. } = g.work else {
+                let Granted::Job { step, targets, args, .. } = g.work else {
                     return Err("a task granted to the lead".into());
                 };
                 if g.job.is_some() == every::offered(crate::agent::seam::for_tests(), &step) {
                     return Err(format!("the lead granted {step} as {:?}", g.job));
+                }
+                if args != portable_args(&step, &targets[0].0) {
+                    return Err(format!("the lead granted {step} with arguments {args:?}"));
+                }
+                if every::portable(&step) {
+                    out.portable.push((cfg.macs[0].name, step.clone(), args));
                 }
                 out.lead_steps.insert(step.clone());
                 let e = out.granted_disk.entry(step.clone()).or_default();
@@ -726,9 +758,16 @@ fn run_with(cfg: &Cfg, reserve: bool) -> Result<Run, String> {
                 let more = std::mem::take(&mut g.more);
                 let mut all = true;
                 for g in std::iter::once(g).chain(more) {
-                    let Granted::Job { step, targets, .. } = g.work else {
+                    let Granted::Job { step, targets, args, .. } = g.work else {
                         return Err("a task granted".into());
                     };
+                    // (A member's own job only a portable step's, with its plan's arguments.)
+                    if g.job.is_some() != every::portable(&step) || args != portable_args(&step, &targets[0].0) {
+                        return Err(format!("{} granted {step} as {:?} with {args:?}", cfg.macs[k].name, g.job));
+                    }
+                    if every::portable(&step) {
+                        out.portable.push((cfg.macs[k].name, step.clone(), args));
+                    }
                     // (Run with the threads granted it, as the agent runs it; a measured job's noted:
                     // a cold start's may be the whole Mac, task #499 review.)
                     let ts: Vec<String> = targets.into_iter().map(|t| t.0).collect();
@@ -861,7 +900,51 @@ mod tests {
             fill_parts: 1,
             clear: None,
             pace: BTreeMap::new(),
+            members_name: true,
         }
+    }
+
+    /// The names to do as measured 6–21 Nov (docs/pool.md §7.10): 9.3 GB of memory, 7.1 GB of
+    /// disk, its 207 files.
+    fn names_todo() -> Step {
+        Step {
+            cache_mb: 0,
+            name: "names-todo",
+            targets: 1,
+            mem_mb: 9_300,
+            disk_mb: 7_100,
+            secs: 900,
+            threads: 2,
+            nas_mb: 923,
+            creates: 207,
+        }
+    }
+
+    /// Task #1593 (docs/pool.md §7.10): a lead whose memory can't fit names-todo (8.75 GB for its
+    /// jobs, the 21 Nov waits') grants it to a member by fit, as an own job with its plan's
+    /// arguments; every invariant holding, the plan done. A member that doesn't name it (an app from
+    /// before portable jobs) is never granted it: the lead runs it once it fits there.
+    #[test]
+    fn names_todo_goes_to_a_member_when_the_lead_cant_fit_it() {
+        let macs = vec![
+            Mac { name: "mini", total_mb: 10_240, cores: 12, disk_mb: 300_000 },
+            Mac { name: "m4", total_mb: 49_152, cores: 14, disk_mb: 300_000 },
+        ];
+        let mut steps = plan();
+        steps.push(names_todo());
+        let c = Cfg { steps, known: vec!["names-todo"], ..cfg(macs, 0) };
+        let r = run(&c).unwrap();
+        assert!(r.member_steps.contains("names-todo") && !r.lead_steps.contains("names-todo"), "{r:?}");
+        assert_eq!(
+            r.portable,
+            [("m4", "names-todo".to_string(), portable_args("names-todo", &target_name("names-todo", 0)))]
+        );
+        // (Members on an app from before portable jobs: never theirs; a lead with room runs it.)
+        let mut old = Cfg { members_name: false, ..c };
+        old.macs[0].total_mb = 24_576;
+        let r = run(&old).unwrap();
+        assert!(r.lead_steps.contains("names-todo") && !r.member_steps.contains("names-todo"), "{r:?}");
+        assert_eq!(r.portable.iter().map(|p| p.0).collect::<Vec<_>>(), ["mini"]);
     }
 
     /// The lead's jobs by grant (task #244): it packs several at once by its measures like any

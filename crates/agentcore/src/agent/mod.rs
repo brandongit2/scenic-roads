@@ -2558,12 +2558,6 @@ impl Agent {
         }
     }
 
-    /// What a job of `step` is given after its targets (the pass's `date`, where this Mac's caches
-    /// and programs are): the lead's own jobs' and a member's alike.
-    fn step_args(&self, step: &str, date: &str) -> Vec<String> {
-        step_args(&self.o, step, date)
-    }
-
     /// A member's tiles to come in the lead's forecast (`/api/tocome`, `{"raw": true}`: every
     /// Mac's, as the lead last made them), this Mac's taken as cache hints (`upcoming`, task #843):
     /// asked on a thread of its own (the loop never waits on the lead), at most every
@@ -2655,8 +2649,10 @@ impl Agent {
         }
         let mut can = member_steps(self.o.the_plan, room::disk_free(&self.o.home).unwrap_or(0), cheap, self.floor());
         // (Every step to every member: every step the lead may offer, its room by the measures at
-        // the lead's coordinator, this Mac's disk room said with the ask; crate::agent::every.)
-        for s in self.o.the_plan.step_names().into_iter().filter(|s| every::offered(self.o.the_plan, s)) {
+        // the lead's coordinator, this Mac's disk room said with the ask, and the portable own jobs'
+        // steps (an app that names them runs them as the lead does: `take_grant`); crate::agent::every.)
+        let takes = |s: &&str| every::offered(self.o.the_plan, s) || every::portable(s);
+        for s in self.o.the_plan.step_names().into_iter().filter(takes) {
             if !can.iter().any(|c| c == s) {
                 can.push(s.to_string());
             }
@@ -2816,9 +2812,14 @@ impl Agent {
         self.slots[k].reserve_mb = Some(grant.disk_mb).filter(|&d| d > 0);
         self.slots[k].job = Some(jobrt::jobid::JobId { epoch: grant.epoch, n: grant.lease });
         match grant {
-            crate::coord::Grant { lease, epoch, work: crate::coord::Granted::Job { step, targets, pass }, .. }
-                if every::offered(self.o.the_plan, &step)
-                    || (self.resume_on() && resume::RESUMABLE.contains(&step.as_str())) =>
+            crate::coord::Grant {
+                lease,
+                epoch,
+                work: crate::coord::Granted::Job { step, targets, pass, args },
+                ..
+            } if every::offered(self.o.the_plan, &step)
+                || every::portable(&step)
+                || (self.resume_on() && resume::RESUMABLE.contains(&step.as_str())) =>
             {
                 // (A resumable job, its progress on this Mac: resumed in its own scratch folder,
                 // its step's whole hand-off as the lead's own job's, no done record: its target,
@@ -2877,7 +2878,7 @@ impl Agent {
                         },
                     ));
                 }
-                cmd.extend(self.step_cmd(root, &step, &targets, &pass));
+                cmd.extend(self.step_cmd(root, &step, &targets, &pass, &args));
                 let n = targets.len();
                 let id = format!("{step} {}", targets.first().map(|t| t.0.as_str()).unwrap_or(""));
                 let what = format!("{}, for the lead", self.o.the_plan.said(&step, n));
@@ -3111,9 +3112,10 @@ impl Agent {
     }
 
     /// A job this Mac's coordinator granted it (`lead_grants`), put in a slot of its own (the first
-    /// free, or a new one): the lead's own planned job by its id (`Grant::job`), else an offered
-    /// step's targets as a member runs them (`step_cmd`). Its lease in the slot (`lease_own`); None
-    /// when it can't be (the lease ended).
+    /// free, or a new one): the lead's own planned job by its id (`Grant::job`), a portable step's
+    /// (crate::agent::every::PORTABLE) its command made from the grant as a member makes it
+    /// (`step_cmd`), else an offered step's targets as a member runs them (`step_cmd`). Its lease
+    /// in the slot (`lease_own`); None when it can't be (the lease ended).
     fn own_grant(
         &mut self,
         g: crate::coord::Grant,
@@ -3123,13 +3125,17 @@ impl Agent {
         waiting: &mut Vec<Waiting>,
     ) -> Option<(usize, JobSpec)> {
         let spec = match (&g.job, &g.work) {
+            (Some(id), crate::coord::Granted::Job { step, targets, pass, args }) if every::portable(step) => jobs
+                .iter()
+                .find(|j| j.id == *id)
+                .map(|j| JobSpec { cmd: self.step_cmd(root, step, targets, pass, args), ..j.clone() }),
             (Some(id), _) => jobs.iter().find(|j| j.id == *id).cloned(),
-            (None, crate::coord::Granted::Job { step, targets, pass }) => {
+            (None, crate::coord::Granted::Job { step, targets, pass, args }) => {
                 let n = targets.len();
                 Some(JobSpec {
                     id: format!("{step} {}", targets.first().map(|t| t.0.as_str()).unwrap_or("")),
                     what: self.o.the_plan.said(step, n),
-                    cmd: self.step_cmd(root, step, targets, pass),
+                    cmd: self.step_cmd(root, step, targets, pass, args),
                     needs: Needs { nas: true },
                     restart_after_sleep: true,
                     record: Some(jobs::Work { step: step.clone(), targets: targets.clone() }),
@@ -3184,28 +3190,19 @@ impl Agent {
         true
     }
 
-    /// The command of a job of an offered `step` over `targets` (crate::agent::every::offered), from
-    /// `pass`, the lead's and a member's alike: `scenic-build` with the step's arguments, the z6 tiles
-    /// made again as they are expected the same (by the build's records as read; records that can't
-    /// be read now expect nothing).
+    /// The command of a job of an offered `step` over `targets` (crate::agent::every::offered), or of
+    /// a portable own job with its plan's `args` (crate::agent::every::PORTABLE), from `pass`, the
+    /// lead's and a member's alike (`job_cmd`), the z6 tiles made again as they are expected the same
+    /// (by the build's records as read; records that can't be read now expect nothing).
     fn step_cmd(
         &self,
         root: &store::nasfs::NasRoot,
         step: &str,
         targets: &[(String, String)],
         pass: &str,
+        args: &[String],
     ) -> Vec<String> {
-        let s = |p: &Path| p.to_string_lossy().into_owned();
-        let mut cmd = vec![
-            s(&self.o.bin.join("scenic-build")),
-            step.to_string(),
-            "--root".into(),
-            jobs::root_arg(root),
-            "--scratch".into(),
-            s(&self.o.home.join("scratch").join(step)),
-        ];
-        cmd.extend(targets.iter().map(|t| t.0.clone()).filter(|t| every::names_target(t) && *t != step));
-        cmd.extend(self.step_args(step, pass));
+        let mut cmd = job_cmd(&self.o, root, step, targets, pass, args);
         if matches!(step, "trees" | "terrain-hi" | "slope-hi") {
             // (The lead's brief, crate::agent::brief; none to be had, nothing expected the same.)
             let same = expect_same(
@@ -7237,7 +7234,7 @@ impl Agent {
         ) else {
             return;
         };
-        let lease = Some(crate::answers::Leasing { proxy: proxy.url() });
+        let lease = Some(jobrt::budget::lease::Leasing { proxy: proxy.url() });
         self.answers_seeded = true;
         let (root, cache, scratch) =
             (root.long_retry(), self.o.home.join("cache"), self.o.home.join("scratch/answers"));
@@ -9872,6 +9869,35 @@ impl Agent {
     }
 }
 
+/// The command of a job of `step` over `targets` from the pass `pass`, with what its plan chose
+/// that isn't a Mac's (`args`: a portable own job's, crate::coord::Offer::args; none for an offered
+/// step's), on the Mac of `o`: `scenic-build` with its root and this Mac's scratch folder, the
+/// targets its command names (crate::agent::every::names_target), this Mac's paths for the step
+/// (`step_args`), then `args`. The one way every Mac builds a granted job's command, the lead's
+/// own run of a portable job too (docs/pool.md §7.10), so the two can't differ.
+pub fn job_cmd(
+    o: &Options,
+    root: &store::nasfs::NasRoot,
+    step: &str,
+    targets: &[(String, String)],
+    pass: &str,
+    args: &[String],
+) -> Vec<String> {
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let mut cmd = vec![
+        s(&o.bin.join("scenic-build")),
+        step.to_string(),
+        "--root".into(),
+        jobs::root_arg(root),
+        "--scratch".into(),
+        s(&o.home.join("scratch").join(step)),
+    ];
+    cmd.extend(targets.iter().map(|t| t.0.clone()).filter(|t| every::names_target(t) && *t != step));
+    cmd.extend(step_args(o, step, pass));
+    cmd.extend(args.iter().cloned());
+    cmd
+}
+
 /// What a job of `step` is given after its targets (the pass's `date`, where this Mac's caches
 /// and programs are): the lead's own jobs' and a member's alike.
 fn step_args(o: &Options, step: &str, date: &str) -> Vec<String> {
@@ -11098,7 +11124,7 @@ mod tests {
                     s(&home.join("scratch").join(&step)),
                 ];
                 cmd.extend([target.to_string()].into_iter().filter(|t| every::names_target(t) && *t != step));
-                cmd.extend(a.step_args(&step, "2026-10-01"));
+                cmd.extend(step_args(&a.o, &step, "2026-10-01"));
                 if matches!(step.as_str(), "trees" | "terrain-hi" | "slope-hi") {
                     cmd.extend(["--expect-same".to_string(), "6/1/1".into()]);
                 }
@@ -13038,6 +13064,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: vec![("6/1/1".into(), "k 6/1/1".into(), 0)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let mut a = test_agent(Options {
@@ -13088,6 +13115,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: vec![("6/2/1".into(), "k 6/2/1".into(), 0), ("6/2/2".into(), "k 6/2/2".into(), 0)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         // (Its caches hold 15 GB of copies now, on a disk whose free space follows them: 20 GB
@@ -13454,6 +13482,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: vec![("3/2/2".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let mut a = test_agent(Options {
@@ -13710,6 +13739,64 @@ mod tests {
         a.end_lease(k, Outcome::Interrupted, &[], "the test");
         assert_eq!(a.slots[k].thread_mb, (0, 0), "gone with its lease");
         assert!(waiting.is_empty(), "{waiting:?}");
+    }
+
+    /// Task #1593 (docs/pool.md §7.10): a portable own job's grant (names-todo, its plan's
+    /// arguments with it) makes the same command on a member and on the lead (`job_cmd`), but for
+    /// each Mac's own paths: the lead runs the grant's, not the plan's spec's, so the two can't
+    /// differ.
+    #[test]
+    fn a_portable_jobs_command_is_the_same_on_the_lead_and_a_member() {
+        let d = tempfile::tempdir().unwrap();
+        // (Each Mac its own folder, its own root in the test: the same NAS on the Macs.)
+        let root_of = |home: &str| {
+            std::fs::create_dir_all(d.path().join(home).join("nas")).unwrap();
+            store::nasfs::NasRoot::local_for_test(d.path().join(home).join("nas"))
+        };
+        let agent = |home: &str, member: bool| {
+            test_agent(Options {
+                the_plan: crate::agent::seam::for_tests(),
+                root: Some(root_of(home)),
+                home: d.path().join(home).join("home"),
+                bin: d.path().join(home).join("bin"),
+                dry_run: false,
+                once: true,
+                member,
+            })
+            .unwrap()
+        };
+        let (mut m, mut l) = (agent("member", true), agent("lead", false));
+        let args = ["--translations-index", "t.idx", "--descriptions-index", "d.idx"];
+        let grant = serde_json::from_value::<crate::coord::Grant>(serde_json::json!({
+            "lease": 1, "ttl_s": 600, "kind": "job", "step": "names-todo", "targets": [["names-todo", "k"]],
+            "pass": "2026-10-01", "args": args, "job": "names-todo k", "threads": 1, "peak_mb": 9300
+        }))
+        .unwrap();
+        let mut waiting = Vec::new();
+        let (_, on_member) = m.take_grant(grant.clone(), &root_of("member"), &mut waiting).expect("a member runs it");
+        // (The lead's plan's spec of it: made before, its command another's; the grant's is run.)
+        let planned = JobSpec {
+            id: "names-todo k".into(),
+            what: "names-todo".into(),
+            cmd: vec!["the plan's".into()],
+            needs: Needs { nas: true },
+            restart_after_sleep: true,
+            record: Some(jobs::Work { step: "names-todo".into(), targets: vec![("names-todo".into(), "k".into())] }),
+        };
+        let (co, _) = crate::coord::start_for_test(&d.path().join("coord"), "lead", "");
+        let (_, on_lead) =
+            l.own_grant(grant, &co, &[planned], &root_of("lead"), &mut waiting).expect("the lead runs it");
+        assert!(waiting.is_empty(), "{waiting:?}");
+        // (The member's after its hand-off's environment; each Mac's folder said as one.)
+        let program = |cmd: &[String], mac: &str| -> Vec<String> {
+            let at = cmd.iter().position(|a| a.ends_with("/scenic-build")).expect("scenic-build");
+            cmd[at..].iter().map(|a| a.replace(&d.path().join(mac).display().to_string(), "<mac>")).collect()
+        };
+        let (mc, lc) = (program(&on_member.cmd, "member"), program(&on_lead.cmd, "lead"));
+        assert_eq!(mc, lc);
+        assert!(mc.ends_with(&args.map(String::from)), "{mc:?}");
+        assert_eq!(mc[..2], ["<mac>/bin/scenic-build".to_string(), "names-todo".to_string()]);
+        assert_eq!(on_lead.id, "names-todo k");
     }
 
     /// Task #1570: publish's tests' hold (share::HOLD_FILE in the agent's folder, its process
@@ -14127,6 +14214,7 @@ mod tests {
                 step: "slope-hi".into(),
                 targets: ts.iter().map(|t| (t.clone(), format!("k {t}"), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         let mut a = test_agent(Options {
@@ -15882,8 +15970,9 @@ mod tests {
         fn hold(&self, _: u64) -> std::result::Result<(), String> {
             Ok(())
         }
-        fn answers(
+        fn lease(
             &self,
+            _: &str,
             op: jobrt::budget::LeaseOp,
             by: &str,
             token: &str,
@@ -19479,6 +19568,7 @@ mod membership_tests {
                 step: "slope-hi".into(),
                 targets: vec![("3/2/2".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         until(&mut m, |m| m.slots[0].running.is_some() || m.pooled().is_some_and(|p| !p.entries.is_empty()));
@@ -19623,6 +19713,7 @@ mod membership_tests {
                 step: "pack".into(),
                 targets: vec![("6/1/1".into(), "kp".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let asked = |l: &Agent| {
@@ -19759,6 +19850,7 @@ mod membership_tests {
                 step: "slope-hi".into(),
                 targets: vec![("3/2/2".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         // (Read once its job has ended: the fake job's `env >` makes the file before it writes it,
@@ -19974,6 +20066,7 @@ mod membership_tests {
                 step: "slope-hi".into(),
                 targets: vec![("3/2/2".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         for _ in 0..3 {
@@ -20045,6 +20138,7 @@ mod membership_tests {
                     step: "slope-hi".into(),
                     targets: vec![("3/2/2".into(), "k".into(), 100)],
                     job: None,
+                    args: Vec::new(),
                 }],
             );
             m.slots[0].running.is_some()
@@ -21937,6 +22031,7 @@ mod membership_tests {
                 step: "unit".into(),
                 targets: vec![("6/12/25".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let cl = crate::coord::client::Client::at(
@@ -22251,6 +22346,7 @@ mod membership_tests {
                     step: "unit".into(),
                     targets: vec![("6/12/25".into(), "k".into(), 100)],
                     job: None,
+                    args: Vec::new(),
                 }],
             )
         };
@@ -22319,6 +22415,7 @@ mod membership_tests {
                 step: "slope-hi".into(),
                 targets: vec![("3/2/2".into(), "k".into(), 100)],
                 job: None,
+                args: Vec::new(),
             }],
         );
         let cl =

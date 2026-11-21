@@ -578,19 +578,22 @@ fn param<'a>(q: &'a str, key: &str) -> Option<&'a str> {
     q.trim_start_matches('?').split('&').find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
 }
 
-/// A job's ask of the answers' lease (`/lease/answers?op=<take|renew|release>&token=<t>&pid=<p>`,
-/// agentcore::answers::Lease), asked of the lead (`Budget::answers`): 200 with the
-/// lead's word (`super::LeaseSaid`) when done, 409 with it when not (another holds it, or it's no
-/// longer this holder's); 503 when the budget has no lead yet, or the lead didn't answer.
-async fn lease_answers(s: &Conn, ctx: &Arc<Ctx>, q: &str) -> io::Result<()> {
+/// A job's ask of a NAS writer's lease (`/lease/<name>?op=<take|renew|release>&token=<t>&pid=<p>`,
+/// super::lease::Lease), asked of the lead (`Budget::lease`): 200 with the lead's word
+/// (`super::LeaseSaid`) when done, 409 with it when not (another holds it, or it's no longer this
+/// holder's); 503 when the budget has no lead yet, or the lead didn't answer.
+async fn lease_named(s: &Conn, ctx: &Arc<Ctx>, rest: &str) -> io::Result<()> {
+    let (name, q) = rest.split_once('?').unwrap_or((rest, ""));
     let token = param(q, "token").filter(|t| !t.is_empty() && t.len() <= 128);
-    let (Some(op), Some(token)) = (param(q, "op").and_then(super::LeaseOp::named), token) else {
-        return answer(s, ctx.limits.idle, "400 Bad Request", "/lease/answers?op=<take|renew|release>&token=<t>\n")
+    let (Some(op), Some(token), true) =
+        (param(q, "op").and_then(super::LeaseOp::named), token, super::lease::valid_name(name))
+    else {
+        return answer(s, ctx.limits.idle, "400 Bad Request", "/lease/<name>?op=<take|renew|release>&token=<t>\n")
             .await;
     };
     let pid = param(q, "pid").and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-    let (b, token) = (ctx.budget.clone(), token.to_string());
-    let said = tokio::task::spawn_blocking(move || b.answers(op, &format!("{} (pid {pid})", b.me()), &token))
+    let (b, name, token) = (ctx.budget.clone(), name.to_string(), token.to_string());
+    let said = tokio::task::spawn_blocking(move || b.lease(&name, op, &format!("{} (pid {pid})", b.me()), &token))
         .await
         .map_err(io::Error::other)?;
     match said {
@@ -676,14 +679,14 @@ async fn handle(s: Conn, ctx: &Arc<Ctx>) -> io::Result<()> {
             }
             return answer(&s, ctx.limits.idle, "200 OK", "held\n").await;
         }
-        if let Some(q) = head.target.strip_prefix("/lease/answers") {
-            return lease_answers(&s, ctx, q).await;
+        if let Some(rest) = head.target.strip_prefix("/lease/") {
+            return lease_named(&s, ctx, rest).await;
         }
         return answer(
             &s,
             ctx.limits.idle,
             "404 Not Found",
-            "a proxy: CONNECT, an absolute URL, /hold, /retry, /robots or /lease/answers\n",
+            "a proxy: CONNECT, an absolute URL, /hold, /retry, /robots or /lease/<name>\n",
         )
         .await;
     }

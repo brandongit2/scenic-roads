@@ -3402,6 +3402,7 @@ mod tests {
                     step: "unit".into(),
                     targets: vec![(format!("6/7/{i}"), "k".into(), 100)],
                     job: None,
+                    args: Vec::new(),
                 };
                 c2.offer("p", vec![o]);
                 let ask = crate::coord::Ask {
@@ -3488,8 +3489,12 @@ mod tests {
             ..Default::default()
         };
         ca.add_costs(&[("6/7/1".to_string(), cost)]);
-        let o =
-            crate::coord::Offer { step: "unit".into(), targets: vec![("6/7/1".into(), "k".into(), 100)], job: None };
+        let o = crate::coord::Offer {
+            step: "unit".into(),
+            targets: vec![("6/7/1".into(), "k".into(), 100)],
+            job: None,
+            args: Vec::new(),
+        };
         ca.offer("p", vec![o]);
         let w =
             crate::coord::client::Client::at(vec![format!("http://127.0.0.1:{port}")], ca.contact.token.clone(), "m9");

@@ -18,7 +18,12 @@
 //! - **Every job by grant** (`grants`): the lead's own agent asks its coordinator for work as any
 //!   member does (crate::coord::Coordinator::ask_own), its jobs packed by the same measures. The
 //!   steps kept to the lead (`LEAD_ONLY`, the answer-keeping steps, the worldwide steps: those not
-//!   `offered`) and the lead's own planned jobs are granted to the current lead's member alone.
+//!   `offered`) and the lead's own planned jobs are granted to the current lead's member alone, but
+//!   a portable step's (`PORTABLE`), granted by fit to any member whose ask names it.
+//! - **Portable own jobs** (`PORTABLE`, docs/pool.md §7.10): a job of the lead's plan, offered
+//!   whole (crate::coord::Offer::job) with the arguments its plan chose that aren't a Mac's
+//!   (crate::coord::Offer::args), which every Mac builds its command from by one function
+//!   (crate::agent::job_cmd), the lead's own run too.
 
 use super::seam::Plan;
 use serde::{Deserialize, Serialize};
@@ -27,9 +32,8 @@ use serde::{Deserialize, Serialize};
 /// crate::agent's catalogue and sweep), the 3D buildings' sources' fetch, the elevation
 /// pyramids' and the OSM planet's (written outside the records, under `sources/`: one Mac's fetcher
 /// holds a host to its limit, buildstore::fetch), and its duties outside the plan (the OSM pass, offered only to the Mac holding
-/// its progress: crate::agent::resume; GC, a redo (crate::agent::redo), the backup, the input checks, the names and timetables to do: written into the inputs folders'
-/// `todo/`, outside the records).
-pub const LEAD_ONLY: [&str; 14] = [
+/// its progress: crate::agent::resume; GC, a redo (crate::agent::redo), the backup, the input checks).
+pub const LEAD_ONLY: [&str; 12] = [
     store::catalogue::NAME,
     store::catalogue::HELD_NAME,
     "prune",
@@ -41,18 +45,29 @@ pub const LEAD_ONLY: [&str; 14] = [
     "redo",
     "backup",
     "inputs",
-    "names-todo",
-    "timetables-todo",
     "regions-extract",
 ];
 
+/// The steps whose own planned jobs any Mac may run, granted by fit (docs/pool.md §7.10): the
+/// names and the timetables to do, which write into the inputs folders' `todo/` outside the
+/// records, one writer at a time by their folders' leases (inputs::inputs::Todo), their plans'
+/// arguments carried by the grant (crate::coord::Offer::args).
+pub const PORTABLE: [&str; 2] = ["names-todo", "timetables-todo"];
+
+/// Whether `step`'s own planned jobs are any Mac's (`PORTABLE`).
+pub fn portable(step: &str) -> bool {
+    PORTABLE.contains(&step)
+}
+
 /// Whether the lead offers its members `step`'s targets: a step of the steps
 /// table of targets by tile (not a worldwide one: `names_target` of its name, a run alone, the
-/// spoken languages) that isn't the lead's (`LEAD_ONLY`) and doesn't keep the pass's answers
-/// (crate::agent::steps::ANSWERED), the shared steps among them.
+/// spoken languages) that isn't the lead's (`LEAD_ONLY`), a portable own job's (`PORTABLE`: offered
+/// whole, as the lead's planned job) nor keeps the pass's answers (crate::agent::steps::ANSWERED),
+/// the shared steps among them.
 pub fn offered(the_plan: &dyn Plan, step: &str) -> bool {
     the_plan.is_step(step)
         && !LEAD_ONLY.contains(&step)
+        && !portable(step)
         && !the_plan.answered(step)
         && names_target(step)
         && !the_plan.alone(step)
@@ -69,9 +84,10 @@ pub enum Place {
     Any,
 }
 
-/// Which Mac runs `step`: any member the lead offers it to (crate::agent::every), else the lead.
+/// Which Mac runs `step`: any member the lead offers it to (crate::agent::every) or grants its
+/// portable own jobs to (`PORTABLE`), else the lead.
 pub fn place(the_plan: &dyn Plan, step: &str) -> Place {
-    if offered(the_plan, step) {
+    if offered(the_plan, step) || portable(step) {
         Place::Any
     } else {
         Place::Lead
@@ -79,10 +95,11 @@ pub fn place(the_plan: &dyn Plan, step: &str) -> Place {
 }
 
 /// The authority rule: whether work of `step` may be granted to the asker, `lead` when it's the
-/// current lead's member (its own agent's ask, in process). The lead's own planned job (`own`) and a
-/// step not `offered` to every member go to the lead alone; an offered step to any member.
+/// current lead's member (its own agent's ask, in process). The lead's own planned job (`own`) goes
+/// to the lead alone but a portable step's (`PORTABLE`), any member's; a step's targets offered to
+/// every member (`offered`) to any member; any other to the lead alone.
 pub fn grants(the_plan: &dyn Plan, step: &str, own: bool, lead: bool) -> bool {
-    lead || (!own && offered(the_plan, step))
+    lead || if own { portable(step) } else { offered(the_plan, step) }
 }
 
 /// Whether a job's command names target `t` (a step's worldwide target, its own name or a world
@@ -173,6 +190,13 @@ mod tests {
                 "{s}"
             );
             assert!(!grants(crate::agent::seam::for_tests(), s, true, false), "{s}");
+        }
+        // (A portable step's own job, any member's; its targets are never offered.)
+        for s in PORTABLE {
+            assert!(!offered(crate::agent::seam::for_tests(), s), "{s}");
+            assert!(grants(crate::agent::seam::for_tests(), s, true, false), "{s}");
+            assert!(!grants(crate::agent::seam::for_tests(), s, false, false), "{s}");
+            assert_eq!(place(crate::agent::seam::for_tests(), s), Place::Any, "{s}");
         }
     }
 

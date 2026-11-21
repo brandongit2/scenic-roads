@@ -545,6 +545,10 @@ pub(super) struct Planner {
     /// The offered steps' work as the regions' planning last offered it (`region_jobs`), and its
     /// pass: offered with the plan, in its order (`offer_plan`).
     pub(super) offered: std::cell::RefCell<(String, Vec<crate::coord::Offer>)>,
+    /// The portable own jobs' plan's arguments that aren't a Mac's (crate::agent::every::PORTABLE),
+    /// by job id, as the plan made them: offered with them (`offer_plan`, crate::coord::Offer::args),
+    /// those of jobs no longer planned let go there.
+    pub(super) own_args: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
     /// The depth's targets as the last plan found them, for GC (`build::depth_kept`; None: not
     /// found then, and no depth pack is dropped).
     pub(super) depth_keep: std::cell::RefCell<Option<gc::DepthKeep>>,
@@ -674,6 +678,7 @@ impl Planner {
             #[cfg(test)]
             slow_plan: None,
             offered: Default::default(),
+            own_args: Default::default(),
             depth_keep: Default::default(),
             carry_keep: Default::default(),
             carry_swept: Default::default(),
@@ -1066,6 +1071,9 @@ impl Planner {
         let Some(c) = &self.coord else { return };
         c.set_plan(self.n);
         let (pass, offered) = self.offered.borrow().clone();
+        // (The portable own jobs' arguments, of the jobs planned now.)
+        self.own_args.borrow_mut().retain(|id, _| plan.iter().any(|j| j.id == *id));
+        let own_args = self.own_args.borrow();
         let mut offers: Vec<crate::coord::Offer> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for spec in plan {
@@ -1084,6 +1092,7 @@ impl Planner {
                         targets: own_targets(spec).into_iter().map(|(t, k)| (t, k, 0)).collect(),
                         step,
                         job: Some(spec.id.clone()),
+                        args: own_args.get(&spec.id).cloned().unwrap_or_default(),
                     });
                 }
             }
@@ -1788,7 +1797,16 @@ impl Planner {
         held.sources = !inputs::inputs::sources::accepted(&manifest);
         // (A job's name is its step's title, from the steps table: `step` is the scenic-build
         // command, the step by its id's.)
+        // (A portable own job's (crate::agent::every::PORTABLE): its command every Mac's way
+        // (super::job_cmd), its arguments, none a Mac's, kept for its offer: `own_args`.)
         let job = |id: String, step: &str, extra: Vec<String>, record: Option<jobs::Work>| {
+            if every::portable(step) {
+                let targets = record.as_ref().map(|w| w.targets.clone()).unwrap_or_default();
+                let cmd = super::job_cmd(&self.o, root, step, &targets, "", &extra);
+                self.own_args.borrow_mut().insert(id.clone(), extra);
+                let what = crate::pool::records::current(step).to_string();
+                return JobSpec { id, what, cmd, needs: Needs { nas: true }, restart_after_sleep: true, record };
+            }
             let scratch = self.o.home.join("scratch").join(step);
             let mut cmd = vec![
                 build_bin.clone(),
@@ -2225,6 +2243,7 @@ impl Planner {
                 step: w.step.clone(),
                 targets: w.targets.iter().map(|(t, k)| (t.clone(), k.clone(), guess(t))).collect(),
                 job: None,
+                args: Vec::new(),
             });
         }
         // A step's targets offered together, in plan order (the plan lists a step's work by region:
@@ -3359,7 +3378,12 @@ impl Planner {
                 let key = planet.rel().to_string();
                 offer(Some((
                     worker.clone(),
-                    crate::coord::Offer { step: "osm-pass".into(), targets: vec![(date.clone(), key, 0)], job: None },
+                    crate::coord::Offer {
+                        step: "osm-pass".into(),
+                        targets: vec![(date.clone(), key, 0)],
+                        job: None,
+                        args: Vec::new(),
+                    },
                 )));
                 let h = until.saturating_sub(now).div_ceil(3600);
                 Some(Waiting { step: Some("osm-pass".into()), what, why: format!("its progress is on {worker}'s disk ({member}): offered to it alone for {h} h more (a member asleep or away holds it so), or until the owner releases it (scenic pool release {member} \"{id}\")") })

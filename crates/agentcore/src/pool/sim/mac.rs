@@ -439,7 +439,12 @@ impl Mac {
             let key = |t: &str| (t.to_string(), "k".to_string(), 0);
             c.offer(
                 "sim",
-                vec![Offer { step: STEP.into(), targets: TARGETS.iter().map(|t| key(t)).collect(), job: None }],
+                vec![Offer {
+                    step: STEP.into(),
+                    targets: TARGETS.iter().map(|t| key(t)).collect(),
+                    job: None,
+                    args: Vec::new(),
+                }],
             );
             let g = if ask { c.ask_own(&Self::ask_of(&me.app, cap, own.len()), &BTreeSet::new(), 1) } else { None };
             w.seen_coord(k);

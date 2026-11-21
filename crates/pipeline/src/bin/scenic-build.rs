@@ -514,7 +514,8 @@ fn step_main(args: &[String], step: &str) -> Result<()> {
             (accepted(::inputs::inputs::translations::UNIT)?, accepted(::inputs::inputs::descriptions::UNIT)?);
         let t0 = std::time::Instant::now();
         let scratch = PathBuf::from(opt(&args, "--scratch").unwrap_or_else(|| "/tmp/scenic-build".into()));
-        let r = landmarks::namestodo::run(&root, &out, &tr, &de, &scratch, &|what, done, total| {
+        let lease = jobrt::budget::lease::Leasing::for_job();
+        let r = landmarks::namestodo::run(&root, &out, &tr, &de, &scratch, lease.as_ref(), &|what, done, total| {
             jobrt::jobs::report(done, total, what)
         })?;
         eprintln!(
@@ -1339,7 +1340,8 @@ fn step_main(args: &[String], step: &str) -> Result<()> {
             let cov = coverage_of(&out, &args)?;
             let to = opt(&args, "--out").map_or_else(|| out.root().clone(), store::nasfs::NasRoot::from_arg);
             let asked = buildstore::asked::Run::start(&out, "timetables-todo", &cov, &buildstore::asked::no_questions)?;
-            let r = roads::timetables::run(&mut out, asked.asking(), &to)?;
+            let lease = jobrt::budget::lease::Leasing::for_job();
+            let r = roads::timetables::run(&mut out, asked.asking(), &to, lease.as_ref())?;
             asked.put(&mut out, Vec::new())?;
             out.save()?;
             eprintln!("timetables-todo: {} rail and {} ferry lines with no timetable ({:.0} km), {} routes matching nothing on the map", r.rail, r.ferry, r.km, r.unmatched);
@@ -3523,7 +3525,7 @@ fn items_step(out: &mut Out, args: &[String], scratch: &Path) -> Result<()> {
     // them if it is, and each sync and keep under the answers' lease on the NAS.)
     let _hold = agentcore::answers::Local::for_job(cache.parent().unwrap_or(&cache))?;
     let p = phase("merging the pass's answers with the NAS's");
-    let kept = agentcore::answers::items(out.root(), &cache, &date).leased(agentcore::answers::Leasing::for_job());
+    let kept = agentcore::answers::items(out.root(), &cache, &date).leased(jobrt::budget::lease::Leasing::for_job());
     let answers = || agentcore::answers::items_files(&cache, &date);
     eprintln!("items: the pass's answers {}", kept.sync(&answers(), &scratch.join("answers"))?.words());
     drop(p);
@@ -3938,7 +3940,7 @@ fn heritage_epoch(out: &Out, date: &str, cache: &Path, scratch: &Path) -> Result
     }
     std::fs::write(epoch.join(".done"), b"")?;
     let e = Epoch {
-        kept: agentcore::answers::heritage(out.root(), &epoch, date).leased(agentcore::answers::Leasing::for_job()),
+        kept: agentcore::answers::heritage(out.root(), &epoch, date).leased(jobrt::budget::lease::Leasing::for_job()),
         dir: epoch,
         _hold: hold,
     };

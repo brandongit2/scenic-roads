@@ -258,19 +258,16 @@ pub fn merge(rail: &Value, ferries: &Value, inside: &dyn Fn([i32; 2]) -> bool) -
     (todo, report, r)
 }
 
-/// Writes a file whole (store::whole::write: a held old file renamed aside).
-fn put(path: &store::nasfs::NasPath, bytes: &[u8]) -> Result<()> {
-    path.write_whole(bytes)
-}
-
 /// The job: the two pieces read from `out`'s records, the to-do list and its brief written whole
 /// into the static timetables' inputs folder's `todo/` (under `todo_root`: the project folder, or a
-/// scratch one; `todo/` is never read as an input, inputs::inputs::list), the report put as
-/// [`REPORT`].
+/// scratch one; `todo/` is never read as an input, inputs::inputs::list) by one writer at a time,
+/// its lease taken at `lease` first (inputs::inputs::Todo; None: none, a run outside an agent),
+/// the report put as [`REPORT`].
 pub fn run(
     out: &mut buildstore::out::Out,
     cov: &buildstore::coverage::Asking,
     todo_root: &store::nasfs::NasRoot,
+    lease: Option<&jobrt::budget::lease::Leasing>,
 ) -> Result<Report> {
     let read = |l: &str| -> Result<Value> {
         let c = out.get(l).with_context(|| format!("no {l} yet"))?;
@@ -284,11 +281,11 @@ pub fn run(
     let (todo, report, r) = merge(&rail, &ferries, &|p| cov.contains(p));
     drop(p);
     let _p = phase("writing the to-do list and the report");
-    let dir = inputs::inputs::todo_dir(todo_root, inputs::inputs::gtfs::UNIT);
-    dir.create_dir_all()?;
+    let dir = inputs::inputs::Todo::open(todo_root, inputs::inputs::gtfs::UNIT, lease)?;
     let text: String = todo.iter().map(|l| l.to_string() + "\n").collect();
-    put(&dir.join(TODO_FILE), text.as_bytes())?;
-    put(&dir.join("README.md"), BRIEF.as_bytes())?;
+    dir.put(TODO_FILE, text.as_bytes())?;
+    dir.put("README.md", BRIEF.as_bytes())?;
+    drop(dir);
     out.put_bytes(REPORT, "json", &serde_json::to_vec(&report)?)?;
     out.save()?;
     Ok(r)

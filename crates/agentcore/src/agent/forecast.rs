@@ -2217,6 +2217,7 @@ fn offers(the_plan: &dyn crate::agent::seam::Plan, items: &[Item], order: &[Vec<
                     step: it.step.clone(),
                     job: Some(format!("{} {}", it.step, it.target)),
                     targets: vec![target],
+                    args: Vec::new(),
                 });
                 continue;
             }
@@ -2225,7 +2226,7 @@ fn offers(the_plan: &dyn crate::agent::seam::Plan, items: &[Item], order: &[Vec<
                 Some(_) => break,
                 None => {
                     of_step.insert(&it.step, out.len());
-                    out.push(Offer { step: it.step.clone(), targets: vec![target], job: None });
+                    out.push(Offer { step: it.step.clone(), targets: vec![target], job: None, args: Vec::new() });
                 }
             }
         }
@@ -4369,6 +4370,7 @@ mod tests {
                 step: "unit".into(),
                 targets: units.iter().map(|u| (u.clone(), super::KEY.to_string(), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }]
         };
         c.offer("p", offered());
@@ -4447,6 +4449,7 @@ mod tests {
                 step: "unit".into(),
                 targets: units.iter().map(|u| (u.clone(), super::KEY.to_string(), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             }],
         );
         c.set_capacity(ask(16_000, 14).cap);
@@ -4518,6 +4521,7 @@ mod tests {
                 step: step.into(),
                 targets: of(step).iter().map(|t| (t.clone(), super::KEY.to_string(), 0)).collect(),
                 job: None,
+                args: Vec::new(),
             };
             c.offer("p", order.iter().map(|s| offer(s)).collect());
             let st: State = serde_json::from_str(&serde_json::to_string(&c.sched_state()).unwrap()).unwrap();

@@ -944,20 +944,18 @@ fn example((id, lon, lat): &(String, f64, f64)) -> Value {
     }
 }
 
-/// Writes a file whole (store::whole::write: a held old file renamed aside).
-fn put(path: &store::nasfs::NasPath, bytes: &[u8]) -> Result<()> {
-    path.write_whole(bytes)
-}
-
 /// Makes the lists from the map now (the lead's: coordwire::map_now) into `out` (the translations' and the
 /// descriptions' `todo/` under it: the root itself for the job, a scratch folder to look first),
-/// with the accepted versions of the translations and the descriptions the agent names.
+/// with the accepted versions of the translations and the descriptions the agent names. Each
+/// folder written by one writer at a time, on whichever Mac the job runs: its lease taken at
+/// `lease` before its first write (inputs::inputs::Todo; None: none, a run outside an agent).
 pub fn run(
     root: &store::nasfs::NasRoot,
     out: &store::nasfs::NasRoot,
     translations: &inputs::inputs::Accepted,
     descriptions: &inputs::inputs::Accepted,
     scratch: &Path,
+    lease: Option<&jobrt::budget::lease::Leasing>,
     progress: &dyn Fn(&str, u64, u64),
 ) -> Result<Report> {
     use jobrt::timings::phase;
@@ -999,8 +997,7 @@ pub fn run(
     for ((n, k, l), e) in entries {
         by_lang.entry(l).or_default().push((n, k, e));
     }
-    let dir = inputs::inputs::todo_dir(out, inputs::inputs::translations::UNIT);
-    dir.create_dir_all()?;
+    let todo = inputs::inputs::Todo::open(out, inputs::inputs::translations::UNIT, lease)?;
     let mut written = HashSet::new();
     for (lang, mut es) in by_lang {
         let pri = |e: &Entry| e.best + (e.things as f64).dlog10();
@@ -1022,35 +1019,35 @@ pub fn run(
             text.push('\n');
         }
         let file = format!("{}.jsonl", lang.as_str());
-        put(&dir.join(&file), text.as_bytes())?;
+        todo.put(&file, text.as_bytes())?;
         written.insert(file);
         report.langs.insert(lang.as_str().to_owned(), es.len());
     }
     // Lists of languages with nothing left go.
-    for e in dir.read_dir()? {
+    for e in todo.dir().read_dir()? {
         if e.name.ends_with(".jsonl") && !written.contains(&e.name) {
-            e.path.remove_file().ok();
+            todo.remove(&e.name)?;
         }
     }
-    put(&dir.join("README.md"), TRANSLATORS.as_bytes())?;
+    todo.put("README.md", TRANSLATORS.as_bytes())?;
     // (The checker, named without a quoted `.py`: publish.sh takes every quoted one in the pipeline
     // for a Python step of the app's dem/, and this one isn't.)
-    put(&dir.join("check").with_extension("py"), CHECK.as_bytes())?;
+    todo.put(&["check", "py"].join("."), CHECK.as_bytes())?;
+    drop(todo);
 
     // The descriptions' lists.
-    let ddir = inputs::inputs::todo_dir(out, inputs::inputs::descriptions::UNIT);
-    ddir.create_dir_all()?;
+    let todo = inputs::inputs::Todo::open(out, inputs::inputs::descriptions::UNIT, lease)?;
     for (file, mut w) in [("landmarks.jsonl", want), ("areas.jsonl", wanted_areas)] {
         w.sort_by(|a, b| b.fame.total_cmp(&a.fame));
         let text: String = w.iter().map(|x| x.line.to_string() + "\n").collect();
-        put(&ddir.join(file), text.as_bytes())?;
+        todo.put(file, text.as_bytes())?;
         if file == "landmarks.jsonl" {
             report.landmarks = w.len();
         } else {
             report.areas = w.len();
         }
     }
-    put(&ddir.join("README.md"), WRITERS.as_bytes())?;
+    todo.put("README.md", WRITERS.as_bytes())?;
     pieces.finish();
     Ok(report)
 }

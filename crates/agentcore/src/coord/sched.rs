@@ -50,6 +50,8 @@ pub struct Pick {
     pub thread_covers: u32,
     pub disk_mb: u64,
     pub job: Option<String>,
+    /// A portable own job's plan's arguments (crate::coord::Offer::args), carried by its grant.
+    pub args: Vec<String>,
     /// The time it was sized to (s), and whether by its Mac's own runs (`Sched::batch_secs`); None:
     /// a planned job of the lead's own (`pick_own`), or a target of no time measured.
     pub sized: Option<(u64, bool)>,
@@ -2603,6 +2605,7 @@ impl Sched {
             thread_covers: threads.max(covered),
             disk_mb,
             job: o.job.clone(),
+            args: o.args.clone(),
             sized,
             why,
             nas,
@@ -2911,16 +2914,19 @@ impl Sched {
     /// cores the whole Mac (`need_cores`; never a records-only step's, one thread counted for none).
     /// The lead's ask is then granted nothing more until its jobs end enough for it, or all of them
     /// (`pack`, `pick_own`), so the offered work it would otherwise keep taking doesn't starve it.
+    /// Never a portable step's (crate::agent::every::PORTABLE): any Mac's ask may take it by the cold
+    /// rules (`cold_fits`), so the lead never idles for it.
     pub(super) fn own_cold_waits(&self, o: &Offer, a: &Ask, left: u64, cold_held: bool, now: Instant) -> bool {
         let ts: Vec<String> = o.targets.iter().map(|t| t.0.clone()).collect();
         o.job.is_some()
+            && !crate::agent::every::portable(&o.step)
             && self.job_need(&o.step, &ts).is_none()
             && (self.provisional(&o.step, &ts).is_none_or(|m| m.mem_mb > left)
                 || cold_held
                 || self.no_figure(&o.step, &ts)
                 || (!self.the_plan.records_only(&o.step) && !THREADS_HONOURED.contains(&o.step.as_str())))
             && self.own_open(o, a, now)
-            && self.own_nas_fits(o, now, true)
+            && self.own_nas_fits(o, &a.worker, now, true)
     }
 
     /// Whether the NAS budget has room for the lead's own planned job of offer `o`: its weight
@@ -2930,13 +2936,18 @@ impl Sched {
     /// that changes nothing (no wait noted, no quiet clock started). Not `alone`, held back for the budget alone, it's noted waiting (`nas_wait`), and goes beside leased jobs
     /// none of which weighs the whole once it weighs the whole itself or has waited `OWN_AGE`
     /// (jobrt::budget::nas::Limits::fits_own_job: members' small jobs never hold it for good).
-    pub(super) fn own_nas_fits(&self, o: &Offer, now: Instant, alone: bool) -> bool {
+    /// A portable step's job asked for by a member (`worker` not the lead's) is weighed as a
+    /// member's job (`member_nas_fits`).
+    pub(super) fn own_nas_fits(&self, o: &Offer, worker: &str, now: Instant, alone: bool) -> bool {
         let ts: Vec<String> = o.targets.iter().map(|t| t.0.clone()).collect();
         let waited = {
             let g = self.nas_waits.lock().unwrap_or_else(|e| e.into_inner());
             ts.iter().filter_map(|t| g.get(&(o.step.clone(), t.clone())).map(|e| e.0)).min()
         }
         .is_some_and(|since| now.duration_since(since) >= jobrt::budget::nas::OWN_AGE);
+        if worker != self.lead_name {
+            return self.member_nas_fits(o, &ts, worker, waited, now);
+        }
         self.nas_room_heaviest(now, true).is_none_or(|(nw, running, members, dl, most)| {
             let (w, fetch) = Self::job_nas(&nw, &o.step, Some(&self.lead_name), ts.iter().map(String::as_str));
             let (running, heaviest) = if alone { (members, most[1]) } else { (running, most[0]) };
@@ -2993,11 +3004,38 @@ impl Sched {
         })
     }
 
+    /// `own_nas_fits` for a portable step's job (crate::agent::every::PORTABLE) on member `worker`,
+    /// over targets `ts`, as `pick_run` weighs a member's target: a download under the cap, its
+    /// weight at that Mac's measured rates within the paced window, beside the room held for an aged
+    /// target, and the members' rule (jobrt::budget::nas::Limits::fits_job, `waited` its aged wait);
+    /// held back, its wait noted (`nas_wait`).
+    fn member_nas_fits(&self, o: &Offer, ts: &[String], worker: &str, waited: bool, now: Instant) -> bool {
+        self.nas_room_heaviest(now, false).is_none_or(|(nw, running, members, dl, most)| {
+            let (w, fetch) = Self::job_nas(&nw, &o.step, Some(worker), ts.iter().map(String::as_str));
+            if fetch && nw.limits.downloads.is_some_and(|c| dl >= c) {
+                return false;
+            }
+            let reserved = self.nas_reserved(&nw, now);
+            let reserve_ok = Self::nas_reserve_ok(reserved.as_ref(), &o.step, ts, running, w, nw.limits.window);
+            let fits = nw.limits.paced(running, w)
+                && reserve_ok
+                && jobrt::budget::nas::Limits::fits_job(members, running, most[0], w, waited, nw.limits.win());
+            if !fits {
+                let need = w.saturating_add(if reserve_ok { 0 } else { reserved.map_or(0, |r| r.2) });
+                for t in ts {
+                    self.nas_wait(&o.step, t, need, now);
+                }
+            }
+            fits
+        })
+    }
+
     /// The lead's own planned job of offer `o` (`Offer::job`), whole: all its targets, when it's open
     /// (`own_open`), the NAS budget has room for it (its weight, and a download under the cap: the
-    /// lead's own always held to it, `nas_room`), and its measures (memory, disk) fit what the ask
-    /// spares; a cold start (none of it measured) by its provisional need (`pack_need`), or alone
-    /// (`cold_fits`). Empty: not now.
+    /// lead's own always held to it, `nas_room`; a member's portable job's as a member's,
+    /// `member_nas_fits`), and its measures (memory, disk) fit what the ask spares; a cold start
+    /// (none of it measured) by its provisional need (`pack_need`), or alone (`cold_fits`). Empty: not
+    /// now.
     pub(super) fn pick_own(&self, o: &Offer, a: &Ask, now: Instant) -> Vec<(String, String)> {
         if !self.own_open(o, a, now) {
             return Vec::new();
@@ -3008,7 +3046,7 @@ impl Sched {
             None => self.cold_fits(&o.step, &ts, a, now),
         };
         // (The budget asked last: its wait noted only when the job would go but for it.)
-        if !fits || !self.own_nas_fits(o, now, false) {
+        if !fits || !self.own_nas_fits(o, &a.worker, now, false) {
             return Vec::new();
         }
         o.targets.iter().map(|(t, k, _)| (t.clone(), k.clone())).collect()

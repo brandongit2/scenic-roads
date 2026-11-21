@@ -1,7 +1,7 @@
 //! Budgets and small leases by HTTP (docs/coordination.md §8, step 7 of task #878): the pool's
-//! Wikimedia budget, the answers' lease and the members' resume progress, kept by the lead (their
-//! files on the NAS, `state/pool/wiki/`, `state/pool/answers.lease` and `state/pool/progress/`,
-//! deleted with the gate, task #1036).
+//! Wikimedia budget, the NAS writers' leases and the members' resume progress, kept by the lead
+//! (their files on the NAS, `state/pool/wiki/`, `state/pool/answers.lease` and
+//! `state/pool/progress/`, deleted with the gate, task #1036).
 //!
 //! - **The budget** (`POST /pool/budget/take {class}`, `POST /pool/budget/hold {s}`): each
 //!   window's tokens counted in memory (`Windows`), by the lead's clock alone, one a take, so a
@@ -11,9 +11,11 @@
 //!   nothing in the window it first hears an ask in (its process before may have given that
 //!   window's tokens), so a restart only slows. A 429's hold is kept in the store (`budget-hold`),
 //!   so a restarted lead keeps it.
-//! - **The answers' lease** (`POST /pool/lease/answers {op, by, token}`, crate::answers): one
-//!   holder at a time, lapsing `answers::LEASE_S` after it was last taken or renewed, by the lead's
-//!   clock; kept in the store (`answers-lease`) before the answer.
+//! - **The NAS writers' leases** (`POST /pool/lease/<name> {op, by, token}`, jobrt::budget::lease:
+//!   the answers', crate::answers; a to-do folder's, `todo-<unit>`, inputs::inputs::Todo): each
+//!   one holder at a time, lapsing `lease::LEASE_S` after it was last taken or renewed, by the
+//!   lead's clock; kept in the store (`<name>-lease`) before the answer, so a restarted lead holds
+//!   them as it did.
 //! - **Resume progress** (crate::agent::resume): each member's beat carries its progress whole
 //!   (`held::Beat::progress`); the lead keeps it in the store when it changes (`progress/<member>`,
 //!   with the owner's releases of it: `POST /pool/progress/release {member, job}`), for its plan,
@@ -31,8 +33,8 @@ use jobrt::budget::{Class, Given, Lead, LeaseOp, LeaseSaid};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The answers' lease's document in the store.
-pub const ANSWERS: &str = "answers-lease";
+/// A NAS writer's lease's document in the store: `<name>-lease` (`doc`).
+pub const LEASE_DOC: &str = "-lease";
 /// A 429's hold in the store (`{until_ms}`): a restarted lead keeps it.
 pub const HOLD: &str = "budget-hold";
 /// The members' progress's documents in the store (`progress/<member id>`).
@@ -88,10 +90,15 @@ impl Windows {
     }
 }
 
-/// The answers' lease as the lead keeps it (`ANSWERS`): who holds it, their token, until when
-/// (unix s).
+/// The store's document of lease `name` (`LEASE_DOC`).
+fn doc(name: &str) -> String {
+    format!("{name}{LEASE_DOC}")
+}
+
+/// A NAS writer's lease as the lead keeps it (`doc`): who holds it, their token, until when (unix
+/// s).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswersLease {
+pub struct WriterLease {
     pub by: String,
     pub token: String,
     pub until: u64,
@@ -110,21 +117,28 @@ pub struct Kept {
 #[derive(Debug, Default)]
 pub struct Small {
     pub windows: Windows,
-    pub answers: Option<AnswersLease>,
+    /// The NAS writers' leases held, by name.
+    pub leases: BTreeMap<String, WriterLease>,
     pub progress: BTreeMap<String, Kept>,
 }
 
 impl Small {
     /// As its store's documents hold them (the budget's windows afresh).
     pub fn of(docs: &crate::pool::store::Docs) -> Small {
-        let answers = docs.get(ANSWERS).and_then(|v| serde_json::from_value(v.clone()).ok());
+        let leases = docs
+            .iter()
+            .filter_map(|(k, v)| {
+                let name = k.strip_suffix(LEASE_DOC).filter(|n| jobrt::budget::lease::valid_name(n))?;
+                Some((name.to_string(), serde_json::from_value(v.clone()).ok()?))
+            })
+            .collect();
         let progress = docs
             .range(PROGRESS.to_string()..)
             .take_while(|(k, _)| k.starts_with(PROGRESS))
             .filter_map(|(k, v)| Some((k[PROGRESS.len()..].to_string(), serde_json::from_value(v.clone()).ok()?)))
             .collect();
         let hold_until = docs.get(HOLD).and_then(|v| v["until_ms"].as_u64()).unwrap_or(0);
-        Small { windows: Windows { hold_until, ..Windows::default() }, answers, progress }
+        Small { windows: Windows { hold_until, ..Windows::default() }, leases, progress }
     }
 }
 
@@ -156,13 +170,14 @@ pub fn hold(s: &mut Shared, secs: u64) -> Result<u64> {
     Ok(until)
 }
 
-/// `POST /pool/lease/answers`: the ask done or not, and who holds it now; its change submitted to
-/// the store (the caller waits for it before it answers).
-pub fn answers(s: &mut Shared, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid> {
+/// `POST /pool/lease/<name>`: the ask of lease `name` done or not, and who holds it now; its change
+/// submitted to the store (the caller waits for it before it answers).
+pub fn lease(s: &mut Shared, name: &str, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid> {
     lead_only(s)?;
+    anyhow::ensure!(jobrt::budget::lease::valid_name(name), "{name:?} can't name a lease");
     anyhow::ensure!(!token.is_empty() && token.len() <= 128 && by.len() <= 200, "a holder's token and name");
     let now = super::held::wall(s);
-    let held = s.small.answers.clone();
+    let held = s.small.leases.get(name).cloned();
     let mine = held.as_ref().is_some_and(|h| h.token == token);
     let live = held.as_ref().is_some_and(|h| h.until > now);
     let ok = match op {
@@ -172,17 +187,24 @@ pub fn answers(s: &mut Shared, op: LeaseOp, by: &str, token: &str) -> Result<Lea
     };
     let after = match (op, ok) {
         (LeaseOp::Release, true) => None,
-        (_, true) => {
-            Some(AnswersLease { by: by.to_string(), token: token.to_string(), until: now + crate::answers::LEASE_S })
-        }
+        (_, true) => Some(WriterLease {
+            by: by.to_string(),
+            token: token.to_string(),
+            until: now + jobrt::budget::lease::LEASE_S,
+        }),
         (_, false) => held.filter(|h| h.until > now),
     };
     if ok {
         match &after {
-            Some(l) => s.keep.put(ANSWERS, serde_json::to_value(l)?),
-            None => s.keep.del(ANSWERS),
+            Some(l) => {
+                s.keep.put(&doc(name), serde_json::to_value(l)?);
+                s.small.leases.insert(name.to_string(), l.clone());
+            }
+            None => {
+                s.keep.del(&doc(name));
+                s.small.leases.remove(name);
+            }
         }
-        s.small.answers = after.clone();
     }
     let (by, until) = after.map_or((String::new(), 0), |h| (h.by, h.until));
     Ok(LeaseSaid { ok, by, until })
@@ -265,8 +287,8 @@ impl Lead for OverHttp {
         self.post("/pool/budget/hold", serde_json::json!({ "s": secs })).map(|_| ())
     }
 
-    fn answers(&self, op: LeaseOp, by: &str, token: &str) -> std::result::Result<LeaseSaid, String> {
-        let v = self.post("/pool/lease/answers", serde_json::json!({ "op": op, "by": by, "token": token }))?;
+    fn lease(&self, name: &str, op: LeaseOp, by: &str, token: &str) -> std::result::Result<LeaseSaid, String> {
+        let v = self.post(&format!("/pool/lease/{name}"), serde_json::json!({ "op": op, "by": by, "token": token }))?;
         serde_json::from_value(v).map_err(|e| e.to_string())
     }
 }
@@ -283,8 +305,8 @@ impl Lead for InProcess {
         self.0.budget_hold(secs).map(|_| ()).map_err(|e| format!("{e:#}"))
     }
 
-    fn answers(&self, op: LeaseOp, by: &str, token: &str) -> std::result::Result<LeaseSaid, String> {
-        self.0.answers_lease(op, by, token).map_err(|e| format!("{e:#}"))
+    fn lease(&self, name: &str, op: LeaseOp, by: &str, token: &str) -> std::result::Result<LeaseSaid, String> {
+        self.0.writer_lease(name, op, by, token).map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -312,7 +334,7 @@ mod tests {
                 self.0.lock().unwrap().hold(secs, self.1.now_ms());
                 Ok(())
             }
-            fn answers(&self, _: LeaseOp, _: &str, _: &str) -> std::result::Result<LeaseSaid, String> {
+            fn lease(&self, _: &str, _: LeaseOp, _: &str, _: &str) -> std::result::Result<LeaseSaid, String> {
                 Err("not this test's".into())
             }
         }
@@ -365,28 +387,128 @@ mod tests {
         assert!(clock.now_ms() >= until && t.window * 10_000 + 10_000 > until, "{t:?}");
     }
 
-    /// The answers' lease: one holder; a renew only while its own and live; a lapsed one taken by
-    /// another, its first holder's renew then refused; a release only by its holder.
+    /// A NAS writer's lease: one holder; a renew only while its own and live; a lapsed one taken by
+    /// another, its first holder's renew then refused; a release only by its holder; each name a
+    /// lease of its own; a name that can't be one refused.
     #[test]
-    fn the_answers_lease_is_one_holders() {
+    fn a_writers_lease_is_one_holders() {
         let d = tempfile::tempdir().unwrap();
         let (c, _port) = crate::coord::start_for_test(&d.path().join("lead"), "lead", "");
-        let ask = |op, by: &str, t: &str| c.answers_lease(op, by, t).unwrap();
+        let ask = |op, by: &str, t: &str| c.writer_lease("answers", op, by, t).unwrap();
         assert!(ask(LeaseOp::Take, "m1", "a").ok);
         assert!(ask(LeaseOp::Take, "m1", "a").ok, "a repeat");
         let other = ask(LeaseOp::Take, "m4", "b");
         assert!(!other.ok && other.by == "m1");
         assert!(ask(LeaseOp::Renew, "m1", "a").ok);
         assert!(!ask(LeaseOp::Renew, "m4", "b").ok && !ask(LeaseOp::Release, "m4", "b").ok);
+        // (Another name: a lease of its own.)
+        assert!(c.writer_lease("todo-translations", LeaseOp::Take, "m4", "b").unwrap().ok);
+        assert!(c.writer_lease("todo/../x", LeaseOp::Take, "m4", "b").is_err());
         assert!(ask(LeaseOp::Release, "m1", "a").ok);
         assert!(ask(LeaseOp::Take, "m4", "b").ok);
         // (Lapsed: taken by another; its first holder can't renew it, then or after.)
-        c.shared.lock().unwrap().small.answers.as_mut().unwrap().until = 1;
+        c.shared.lock().unwrap().small.leases.get_mut("answers").unwrap().until = 1;
         assert!(ask(LeaseOp::Take, "m1", "c").ok);
         assert!(!ask(LeaseOp::Renew, "m4", "b").ok);
-        // (Kept in the store: a restart has it.)
+        // (Kept in the store: a restart has them.)
         let docs = c.shared.lock().unwrap().keep.store().unwrap().snapshot().docs;
-        assert_eq!(Small::of(&docs).answers.map(|l| l.token), Some("c".to_string()));
+        let tokens: Vec<(String, String)> = Small::of(&docs).leases.into_iter().map(|(n, l)| (n, l.token)).collect();
+        assert_eq!(tokens, [("answers".to_string(), "c".to_string()), ("todo-translations".into(), "b".into())]);
+    }
+
+    /// A lead (its coordinator in process, under `d`) and a member's proxy taking from it: the NAS
+    /// writers' leases through that proxy.
+    fn leading(
+        d: &std::path::Path,
+    ) -> (std::sync::Arc<crate::coord::Coordinator>, jobrt::budget::Proxy, jobrt::budget::lease::Leasing) {
+        use jobrt::budget::{Budget, Proxy, SysClock};
+        use std::sync::Arc;
+        let c = Arc::new(crate::coord::start_for_test(&d.join("lead"), "lead", "").0);
+        let b = Arc::new(Budget::new("m-a", Arc::new(SysClock)));
+        b.set_lead(Some(Arc::new(InProcess(c.clone()))));
+        let p = Proxy::start(b, None).unwrap();
+        let at = jobrt::budget::lease::Leasing { proxy: p.url() };
+        (c, p, at)
+    }
+
+    /// Task #1593 (docs/pool.md §7.10): a to-do folder's writers (inputs::inputs::Todo), one at a
+    /// time by its lease through the proxy: a second waits while the first holds it; once the
+    /// first's lapses, the second takes it and the first writes nothing more (its file never made),
+    /// so the two never both write; a holder the lead can't confirm writes nothing either.
+    #[test]
+    fn a_todo_folder_has_one_writer_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let root = store::nasfs::NasRoot::local_for_test(d.path().join("nas"));
+        let (c, p, at) = leading(d.path());
+        let unit = inputs::inputs::translations::UNIT;
+        let first = inputs::inputs::Todo::open(&root, unit, Some(&at)).unwrap();
+        first.put("fr.jsonl", b"1\n").unwrap();
+        assert!(c.shared.lock().unwrap().small.leases.contains_key("todo-translations"));
+        let taken = store::testkit::Signal::new();
+        let (r, at2, t) = (root.clone(), at.clone(), taken.clone());
+        let second = std::thread::spawn(move || {
+            let w = inputs::inputs::Todo::open(&r, unit, Some(&at2)).unwrap();
+            t.set();
+            w
+        });
+        // (absence)
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!taken.is_set(), "held: the second waits");
+        // (The first's lease lapses: the second takes it; the first writes nothing more.)
+        c.shared.lock().unwrap().small.leases.get_mut("todo-translations").unwrap().until = 1;
+        taken.wait("lapsed: taken by the second");
+        let second = second.join().unwrap();
+        let e = first.put("de.jsonl", b"2\n").unwrap_err();
+        assert!(format!("{e:#}").contains("nothing written"), "{e:#}");
+        assert!(first.remove("fr.jsonl").is_err());
+        let dir = inputs::inputs::todo_dir(&root, unit);
+        assert!(!dir.join("de.jsonl").exists() && dir.join("fr.jsonl").exists(), "the first wrote nothing more");
+        second.put("de.jsonl", b"3\n").unwrap();
+        assert_eq!(dir.join("de.jsonl").read().unwrap(), b"3\n");
+        // (The first given back leaves the second's.)
+        drop(first);
+        assert!(c.shared.lock().unwrap().small.leases.contains_key("todo-translations"));
+        // (The lead out of reach: nothing written, the holder can't be confirmed.)
+        p.budget.set_lead(None);
+        let e = second.put("it.jsonl", b"4\n").unwrap_err();
+        assert!(format!("{e:#}").contains("nothing written"), "{e:#}");
+        assert!(!dir.join("it.jsonl").exists());
+    }
+
+    /// Task #1593: a lead restarted while a to-do folder's writer holds its lease keeps it (its
+    /// store's), so the writer goes on and another waits until it gives it back.
+    #[test]
+    fn a_restarted_lead_keeps_a_todo_folders_lease() {
+        let d = tempfile::tempdir().unwrap();
+        let root = store::nasfs::NasRoot::local_for_test(d.path().join("nas"));
+        let (c, p, at) = leading(d.path());
+        let unit = inputs::inputs::gtfs::UNIT;
+        let w = inputs::inputs::Todo::open(&root, unit, Some(&at)).unwrap();
+        w.put("todo.jsonl", b"1\n").unwrap();
+        c.stop();
+        p.budget.set_lead(None);
+        drop(c);
+        let c = std::sync::Arc::new(crate::coord::start_for_test(&d.path().join("lead"), "lead", "").0);
+        p.budget.set_lead(Some(std::sync::Arc::new(InProcess(c.clone()))));
+        assert_eq!(
+            c.shared.lock().unwrap().small.leases.get("todo-timetables-gtfs").map(|l| l.by.contains("m-a")),
+            Some(true)
+        );
+        w.put("todo.jsonl", b"2\n").unwrap();
+        let taken = store::testkit::Signal::new();
+        let (r, at2, t) = (root.clone(), at.clone(), taken.clone());
+        let other = std::thread::spawn(move || {
+            let o = inputs::inputs::Todo::open(&r, unit, Some(&at2)).unwrap();
+            t.set();
+            drop(o);
+        });
+        // (absence)
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!taken.is_set(), "kept across the restart: the other waits");
+        drop(w);
+        taken.wait("given back: taken by the other");
+        other.join().unwrap();
+        assert_eq!(inputs::inputs::todo_dir(&root, unit).join("todo.jsonl").read().unwrap(), b"2\n");
     }
 
     /// A member's beat carries its progress, kept by the lead, and the answer the owner's releases

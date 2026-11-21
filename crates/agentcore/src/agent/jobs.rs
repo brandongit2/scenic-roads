@@ -1031,7 +1031,13 @@ mod tests {
             fn hold(&self, _: u64) -> Result<(), String> {
                 Ok(())
             }
-            fn answers(&self, _: jobrt::budget::LeaseOp, _: &str, _: &str) -> Result<jobrt::budget::LeaseSaid, String> {
+            fn lease(
+                &self,
+                _: &str,
+                _: jobrt::budget::LeaseOp,
+                _: &str,
+                _: &str,
+            ) -> Result<jobrt::budget::LeaseSaid, String> {
                 Err("not this test's".into())
             }
         }

@@ -207,6 +207,65 @@ pub fn todo_rel(unit: &str) -> String {
     format!("inputs/{unit}/todo")
 }
 
+/// The name of the NAS writer's lease of unit `unit`'s to-do folder (jobrt::budget::lease):
+/// `todo-<unit>`, its `/` a `-` (`todo-timetables-gtfs`).
+pub fn todo_lease(unit: &str) -> String {
+    format!("todo-{}", unit.replace('/', "-"))
+}
+
+/// A unit's to-do folder (`todo_dir`) as one writer at a time writes it, on whichever Mac its job
+/// runs (docs/pool.md §7.10): its lease (`todo_lease`) taken before the first write into it, and
+/// checked still this writer's before each file it puts or removes (jobrt::budget::lease::Lease::ours:
+/// an ask of the agent's proxy, not a NAS call), so a writer whose lease lapsed, was taken by
+/// another, or that the lead can't confirm writes nothing more. A run outside an agent (no proxy:
+/// jobrt::budget::lease::Leasing::for_job) takes none.
+pub struct Todo {
+    dir: store::nasfs::NasPath,
+    lease: Option<jobrt::budget::lease::Lease>,
+}
+
+impl Todo {
+    /// Unit `unit`'s to-do folder under `root`, its lease taken at `at` (waiting while another
+    /// holds it), then the folder made.
+    pub fn open(root: &store::nasfs::NasRoot, unit: &str, at: Option<&jobrt::budget::lease::Leasing>) -> Result<Todo> {
+        let lease = at.map(|at| jobrt::budget::lease::Lease::take(at, &todo_lease(unit))).transpose()?;
+        let t = Todo { dir: todo_dir(root, unit), lease };
+        t.ours()?;
+        t.dir.create_dir_all()?;
+        Ok(t)
+    }
+
+    /// The folder (to list it: once, never a probe a file).
+    pub fn dir(&self) -> &store::nasfs::NasPath {
+        &self.dir
+    }
+
+    /// Its lease, when it holds one, still its own.
+    fn ours(&self) -> Result<()> {
+        match &self.lease {
+            Some(l) => l.ours().with_context(|| format!("{}: not written", self.dir.display())),
+            None => Ok(()),
+        }
+    }
+
+    /// File `name` of the folder written whole, its lease checked first.
+    pub fn put(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.ours()?;
+        self.dir.join(name).write_whole(bytes)
+    }
+
+    /// File `name` of the folder removed, its lease checked first; gone already is no error.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        self.ours()?;
+        match self.dir.join(name).remove_file() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("remove {}", self.dir.join(name).display()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Where the checked copies of unit `unit` are kept (content-named, never edited).
 pub fn store_dir(unit: &str) -> String {
     format!("sources/inputs/{unit}")

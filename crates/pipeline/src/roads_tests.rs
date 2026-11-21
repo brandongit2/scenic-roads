@@ -31,7 +31,7 @@ fn the_job_writes_into_todo_and_puts_the_report() {
     )
     .unwrap();
     let asking = buildstore::coverage::Asking::new(&cov);
-    let r = run(&mut out, &asking, &store::nasfs::NasRoot::local_for_test(&root)).unwrap();
+    let r = run(&mut out, &asking, &store::nasfs::NasRoot::local_for_test(&root), None).unwrap();
     assert_eq!(r.rail, 1);
     let todo = root.join("inputs/timetables/gtfs/todo");
     assert_eq!(std::fs::read_to_string(todo.join(TODO_FILE)).unwrap().lines().count(), 1);
@@ -98,7 +98,7 @@ fn timetables_todo_reruns_only_where_a_region_change_changes_an_answer() {
         let asked =
             buildstore::asked::Run::start(&out, "timetables-todo", cov, &|_| buildstore::asked::Answer::OfAnotherForm)
                 .unwrap();
-        let r = run(&mut out, asked.asking(), &root).unwrap();
+        let r = run(&mut out, asked.asking(), &root, None).unwrap();
         asked.put(&mut out, Vec::new()).unwrap();
         out.save().unwrap();
         r.ferry

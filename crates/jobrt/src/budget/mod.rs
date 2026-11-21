@@ -32,12 +32,14 @@
 //!
 //! A change of lead (`Budget::set_lead`) drops the batch held.
 //!
-//! The answers' lease (agentcore::answers) is the lead's too: a job asks its proxy
-//! (`/lease/answers`), which asks the lead (`Budget::answers`); with no lead given yet, or none
-//! answering, the proxy says so (503) and the job asks again.
+//! The NAS writers' leases (`lease`: the answers', agentcore::answers; a to-do folder's,
+//! inputs::inputs::Todo) are the lead's too: a job asks its proxy (`/lease/<name>`), which asks the
+//! lead (`Budget::lease`); with no lead given yet, or none answering, the proxy says so (503) and
+//! the job asks again.
 //!
 //! A clock of its own (`Clock`), so the tests decide everything without the real one.
 
+pub mod lease;
 pub mod nas;
 pub mod net;
 pub mod proxy;
@@ -282,14 +284,14 @@ pub enum Given {
     Wait { ms: u64 },
 }
 
-/// What is asked of the answers' lease (`POST /pool/lease/answers`).
+/// What is asked of a NAS writer's lease (`POST /pool/lease/<name>`, `lease`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LeaseOp {
     /// Taken by this holder: when no one holds it, it lapsed, or it's this holder's already.
     Take,
     /// Renewed: only while it's this holder's and hasn't lapsed (a holder whose lease lapsed may
-    /// have been followed by another's sync: it never writes on it again).
+    /// have been followed by another writer: it never writes on it again).
     Renew,
     /// Given up: removed only while it's this holder's.
     Release,
@@ -314,8 +316,8 @@ impl LeaseOp {
     }
 }
 
-/// The lead's answer about the answers' lease: whether the ask was done (`ok`), and who holds it
-/// now and until when (unix s; none: "" and 0).
+/// The lead's answer about a lease: whether the ask was done (`ok`), and who holds it now and
+/// until when (unix s; none: "" and 0).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LeaseSaid {
     pub ok: bool,
@@ -332,8 +334,9 @@ pub trait Lead: Send + Sync {
     fn take(&self, class: Class) -> Result<Given, String>;
     /// Every class held `secs` from now (a 429 seen).
     fn hold(&self, secs: u64) -> Result<(), String>;
-    /// The answers' lease asked `op` by holder `token` (`by`: who, for whoever looks).
-    fn answers(&self, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid, String>;
+    /// Lease `name` (`lease::valid_name`) asked `op` by holder `token` (`by`: who, for whoever
+    /// looks).
+    fn lease(&self, name: &str, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid, String>;
 }
 
 /// A token given: its class, and the lead's window it was given in.
@@ -378,7 +381,7 @@ struct State {
 
 /// The pool's budget, as one process (an agent's proxy) takes from it.
 pub struct Budget {
-    /// Who asks (a member id, or the host's name): named in the answers' lease, for whoever looks.
+    /// Who asks (a member id, or the host's name): named in the leases it takes, for whoever looks.
     me: String,
     clock: Arc<dyn Clock>,
     /// The lead it takes from (`set_lead`); None: none given yet (nothing taken).
@@ -434,11 +437,11 @@ impl Budget {
         &self.me
     }
 
-    /// The answers' lease asked `op` of the lead by holder `token` (`by`); an error: no lead given
-    /// yet, or it didn't answer (why).
-    pub fn answers(&self, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid, String> {
+    /// Lease `name` asked `op` of the lead by holder `token` (`by`); an error: no lead given yet,
+    /// or it didn't answer (why).
+    pub fn lease(&self, name: &str, op: LeaseOp, by: &str, token: &str) -> Result<LeaseSaid, String> {
         let lead = self.lead().ok_or_else(|| "no lead known yet".to_string())?;
-        lead.answers(op, by, token)
+        lead.lease(name, op, by, token)
     }
 
     /// Why the lead was last out of reach (None: it answered since).
