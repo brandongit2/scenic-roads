@@ -2,8 +2,9 @@
 //! a unit's checks compile to, which `inputs::check_key` and a unit's check state
 //! (`Listed::derived_by`) name in place of a typed version. build.rs makes one for every module
 //! `src/inputs/mod.rs` declares and one for the gate, and prints each held digest of the typed
-//! versions left (the regions' `RESOLUTION`, elevation's `Step::rule`) that no longer matches the
-//! code it covers, with the value to set (`stale_codes`); the crate's tests compile this file in too
+//! versions left (the regions' `RESOLUTION`, elevation's `Step::rule`), and of buildstore's
+//! coverage answering code (`coverage::ANSWERING`), that no longer matches the code it covers,
+//! with the value to set (`stale_codes`); the crate's tests compile this file in too
 //! (lib.rs), and hold those digests to that code.
 //!
 //! **The code.** The inputs crate and every crate its manifest's dependencies reach by path (each
@@ -1678,14 +1679,14 @@ fn path(p: &[&str]) -> Vec<String> {
     p.iter().map(|s| s.to_string()).collect()
 }
 
-/// The method `name` of the impls in module `m` of the inputs crate of a type named `ty`.
-fn method(w: &World, m: &[String], ty: &str, name: &str) -> Vec<Id> {
-    let items = &w.crates[INPUTS].modules[m].items;
+/// The method `name` of the impls in module `m` of crate `c` of a type named `ty`.
+fn method(w: &World, c: &str, m: &[String], ty: &str, name: &str) -> Vec<Id> {
+    let items = &w.crates[c].modules[m].items;
     let of_ty =
         |h: usize| matches!(&items[h].kind, Kind::Impl { ty: Some(p), .. } if p.last().is_some_and(|l| l == ty));
     let v: Vec<Id> = (0..items.len())
         .filter(|&i| matches!(&items[i].kind, Kind::Method(h, n) if n == name && of_ty(*h)))
-        .map(|i| (INPUTS.to_string(), m.to_vec(), i))
+        .map(|i| (c.to_string(), m.to_vec(), i))
         .collect();
     assert!(!v.is_empty(), "{}: {ty}::{name}", m.join("::"));
     v
@@ -1710,7 +1711,7 @@ pub fn resolution_code(w: &World) -> String {
         ("Regions", "data_from"),
         ("Prepared", "land_open"),
     ] {
-        start.extend(method(w, &regions, ty, m));
+        start.extend(method(w, INPUTS, &regions, ty, m));
     }
     let named = w.named(INPUTS, &regions, &["max_mb", "op_budget_s", "Recorded"]);
     assert_eq!(named.len(), 3, "regions/mod.rs: max_mb, op_budget_s, Recorded");
@@ -1724,7 +1725,7 @@ pub fn resolution_code(w: &World) -> String {
 pub fn rule_codes(w: &World) -> Vec<(&'static str, String)> {
     let m = path(&[INPUTS, "elevation"]);
     let mut leave_out = plumbing(w);
-    leave_out.extend(method(w, &m, "Step", "rule"));
+    leave_out.extend(method(w, INPUTS, &m, "Step", "rule"));
     [("headers", "headers_of"), ("presence", "presence_of"), ("hollow", "hollow_of")]
         .into_iter()
         .map(|(step, root)| {
@@ -1735,12 +1736,25 @@ pub fn rule_codes(w: &World) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// The code the coverage's answers to what a run asked are worked out by (buildstore's
+/// `Coverage::answers`: `contains`, `meets_rect`, `meets_rect_all`, `contains_cell`, `country_at`,
+/// `country_cell`, and the grids and edge trees they read, as `Shape::new` builds them), with all
+/// they name but `PLUMBING`. Held to buildstore's `coverage::ANSWERING` (`stale_codes`).
+pub fn answering_code(w: &World) -> String {
+    let m = path(&["coverage"]);
+    let mut start = method(w, "buildstore", &m, "Coverage", "answers");
+    start.extend(method(w, "buildstore", &m, "Shape", "new"));
+    w.digest(start, &plumbing(w))
+}
+
 /// The held digests that no longer match the code they cover (#1578), each as what to set:
-/// `regions::RESOLUTION_CODE` (`resolution_code`) and each step's in `elevation::RULE_CODES`
-/// (`rule_codes`), as their files' text holds them, `regions` (src/inputs/regions/mod.rs) and
-/// `elevation` (src/inputs/elevation.rs). build.rs prints each as a warning and writes them to
-/// `$OUT_DIR/stale_codes` (tools/app/guards.sh fails on one, saying it); a test holds them to none.
-pub fn stale_codes(w: &World, regions: &str, elevation: &str) -> Vec<String> {
+/// `regions::RESOLUTION_CODE` (`resolution_code`), each step's in `elevation::RULE_CODES`
+/// (`rule_codes`) and buildstore's `coverage::ANSWERING` (`answering_code`, #1595), as their files'
+/// text holds them, `regions` (src/inputs/regions/mod.rs), `elevation` (src/inputs/elevation.rs)
+/// and `coverage` (crates/buildstore/src/coverage.rs). build.rs prints each as a warning and writes
+/// them to `$OUT_DIR/stale_codes` (tools/app/guards.sh fails on one, saying it); a test holds them
+/// to none.
+pub fn stale_codes(w: &World, regions: &str, elevation: &str, coverage: &str) -> Vec<String> {
     // (The quoted value after `before` in `text`.)
     let held = |text: &str, before: &str| -> String {
         text.find(before)
@@ -1770,6 +1784,14 @@ pub fn stale_codes(w: &World, regions: &str, elevation: &str) -> Vec<String> {
                  raise the step's Step::rule if what it measures changes)"
             ));
         }
+    }
+    let now = format!("\"{}\"", answering_code(w));
+    let was = held(coverage, "pub const ANSWERING: &str = \"");
+    if was != now {
+        out.push(format!(
+            "buildstore's coverage::ANSWERING is {was}, and the code it covers is now {now}: set it to {now} (every \
+             coverage record is asked again once)"
+        ));
     }
     out
 }

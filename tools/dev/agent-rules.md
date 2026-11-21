@@ -134,9 +134,9 @@ Each turn re-reads the whole context, so a turn spent on a refusal, a slice or a
   running, the tests' run too) and act on the review first; run check.sh again on
   the new head.
 - **Set a held digest as the branch's last change:** a branch that changes code
-  `inputs::regions::RESOLUTION_CODE` or `inputs::elevation::RULE_CODES` covers sets them in its
-  last commit, after its last rebase on main, so two branches on that code don't wait on each
-  other. The value is printed on any Mac, no test run needed: a build of the inputs crate (`cargo
+  `inputs::regions::RESOLUTION_CODE`, `inputs::elevation::RULE_CODES` or
+  `buildstore::coverage::ANSWERING` covers sets them in its last commit, after its last rebase on
+  main, so two branches on that code don't wait on each other. The value is printed on any Mac, no test run needed: a build of the inputs crate (`cargo
   check -p inputs`) warns with it, and check.sh's guards part fails naming it.
 - **The PM's hold:** while the main checkout's `.git/hold-runs` exists (the PM writes why in it,
   and deletes it to end the hold), start no check.sh, remote-tests.sh or measurement run (check.sh

@@ -59,9 +59,10 @@ floor=$(head -1 tools/app/rollback-floor)
 [[ $floor =~ '^[0-9a-f]{40}$' ]] && git merge-base --is-ancestor "$floor" HEAD 2>/dev/null \
   || { echo "tools/app/rollback-floor's first line, $floor, isn't the full id of a commit this tree contains (the file says what it names)"; exit 1; }
 step "the held digests"
-# The typed versions' held digests match the code they cover (#1578: regions::RESOLUTION_CODE,
-# elevation::RULE_CODES): the inputs crate's build.rs writes each that doesn't, with the value to
-# set, to its $OUT_DIR/stale_codes, read here from a cargo check of the crate (seconds when built).
+# The held digests match the code they cover (#1578: regions::RESOLUTION_CODE,
+# elevation::RULE_CODES; #1595: buildstore::coverage::ANSWERING): the inputs crate's build.rs
+# writes each that doesn't, with the value to set, to its $OUT_DIR/stale_codes, read here from a
+# cargo check of the crate (seconds when built).
 held=$(cargo check -q -p inputs --lib --message-format=json 2>$log | python3 -c '
 import json, sys
 for l in sys.stdin:

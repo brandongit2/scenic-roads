@@ -980,11 +980,12 @@ A job's key is its step version plus what it reads, mostly by content name. The 
   what it asked as `work/asked/<step>`: every question once, its questions of the whole coverage
   with their answers (rail-feeds' countries), the digest of every answer (`Coverage::answers`, each
   asked again: which region holds a point never enters it), its cheap test (the coverage's version
-  it asked and the answering code's, `coverage::ANSWERING`: a record put before it carried one,
-  1) and the key line it ran under. The key's line is that line while the coverage is that version
-  answered by this build's code (`asked::as_read`: nothing asked again) or answers it all the
-  same; otherwise a new one naming the record, and none yet, one of the coverage's version. So a
-  change to how answers are worked out (task #1462's centre parity, `ANSWERING` 2) moves no
+  it asked and the answering code's digest, `coverage::ANSWERING`, held to that code by the inputs
+  crate's build and guards.sh: a record put before it carried one, "1", one put while it was a
+  number, that number) and the key line it ran under. The key's line is that line while the
+  coverage is that version answered by this build's code (`asked::as_read`: nothing asked again)
+  or answers it all the same; otherwise a new one naming the record, and none yet, one of the
+  coverage's version. So a change to how answers are worked out (`ANSWERING` moving) moves no
   identity: every record is asked again once and only one answered differently reruns. The run
   works its line out from the record before it as the plan does (`asked::Run::start`), so the key
   it's recorded done under is the plan's after it: one run. So a region change reruns these only
@@ -1029,7 +1030,7 @@ A job's key is its step version plus what it reads, mostly by content name. The 
   whole tree run (`put_z3`, which asks nothing) its z6 tiles'.
 - **The records asked again** (task #1590; the world steps', the z6 tiles', the lake-depth's and
   the peaks'): once a cheap test moves under records (a regions intake, the terrain rebuilt, an
-  `ANSWERING` bump: all of them), the lead's plan asks them again, as a plan begins once the
+  `ANSWERING` change: all of them), the lead's plan asks them again, as a plan begins once the
   coverage, its countries, the pass, the spacing, the reaches, the terrain's packs or the records
   change (pipeline's theplan `start_reask`). A probe first finds which, of the warms not done for
   what they're worked out from now alone (`warm_world`, `warm_asked`, `warm_lakes`, `warm_peaks`),

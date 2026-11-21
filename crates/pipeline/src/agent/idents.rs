@@ -189,9 +189,9 @@ pub fn coverage_asked(t: &str, x: &KeyCtx) -> Option<Vec<String>> {
     // (Its cheap test and line: its head's, one it was asked again under since, else its own.)
     let (version, answering, l, size) = match x.tiles.asked_head(c) {
         Some(Some(h)) => h,
-        _ => (r.version.clone(), r.answering, r.line.clone(), 0),
+        _ => (r.version.clone(), r.answering.clone(), r.line.clone(), 0),
     };
-    if buildstore::asked::as_read(&version, answering, &v) {
+    if buildstore::asked::as_read(&version, &answering, &v) {
         return Some(vec![l]);
     }
     let reask = |q: &str| -> Answer {
@@ -272,7 +272,7 @@ fn asked_line<'m>(
     let Some((version, answering, line, size)) = tiles.asked_head(c)? else {
         return Some(target_line(cov, &geo, Some((c, Prev::Unparsed)), reask));
     };
-    if buildstore::asked::as_read(&version, answering, &geo) {
+    if buildstore::asked::as_read(&version, &answering, &geo) {
         return Some(line);
     }
     let (key, from) = (format!("asked {step} {t}"), format!("{c} {geo}"));

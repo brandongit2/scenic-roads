@@ -1338,10 +1338,12 @@ mod tests {
         let asked = asking.asked();
         let (old, fresh) = ("6/28/17", "6/27/17");
         let mut m = BTreeMap::new();
-        for (t, hash, answering) in [(old, "1111111111111111", 1), (fresh, "2222222222222222", 2)] {
+        for (t, hash, answering) in
+            [(old, "1111111111111111", "1"), (fresh, "2222222222222222", buildstore::coverage::ANSWERING)]
+        {
             let geo = super::super::idents::clip_geo(&c, codecs::tile::TileId::parse(t).unwrap());
             let mut r = Record::read_as(&c, geo, asked.clone(), Vec::new(), format!("ran {t}"));
-            r.answering = answering;
+            r.answering = answering.into();
             let content = format!("{}.{hash}.json.zst", target_logical("pois", t));
             let p = d.join("nas").join(&content);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

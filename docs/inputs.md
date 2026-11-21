@@ -986,11 +986,13 @@ world's 1,605 shapes, read into the process's own memory, were 1.68 GB of its fo
 plan bench of 11 Nov, 4 MB read in place; the file 1.62 GB with the edge trees, 1.41 without). A version
 just made is read back from its file the same way, the one made let go. The answers are those of
 the shapes made from the rings, bit for bit (the same values). How the answers are worked out has
-a version of its own, `buildstore::coverage::ANSWERING` (2 since task #1462's centre parity),
-bumped with any change that may answer a question differently: neither the coverage's version
-(`Coverage::version`: the rings, buffer and water) nor the file's format reads it, so a bump moves
-no identity; the steps keyed on what their runs asked carry it in their cheap test, and the
-lead's plan asks each record again once (on its own thread when that takes less than a plan, else
+a version of its own, `buildstore::coverage::ANSWERING`: the digest of that code (task #1595:
+`Coverage::answers` and all it names, `contains`, `meets_rect`, the grids and edge trees as
+`Shape::new` builds them, `PLUMBING` aside), held to it as `RESOLUTION_CODE` is (§4.3: the inputs
+crate's build names the value to set when the code moves and it doesn't, and guards.sh fails):
+neither the coverage's version (`Coverage::version`: the rings, buffer and water) nor the file's
+format reads it, so a change moves no identity; the steps keyed on what their runs asked carry it
+in their cheap test, and the lead's plan asks each record again once (on its own thread when that takes less than a plan, else
 off it within the memory above the floor), rebuilding only where an answer changed (docs/steps.md §12, The records asked again).
 `scenic-build`'s steps read the
 same file, the agent naming the cache folder to its jobs (`SCENIC_CACHE`), a folder of the Mac's

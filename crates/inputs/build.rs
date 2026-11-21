@@ -25,9 +25,12 @@ fn main() {
     std::fs::write(&path, out).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let (regions, elevation) = (read("src/inputs/regions/mod.rs"), read("src/inputs/elevation.rs"));
+    let coverage = read("../buildstore/src/coverage.rs");
     // (A held code's helper failing an assert of its own, a method renamed, is its test's to say:
     // the build goes on, and the guard fails naming it.)
-    let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checks_code::stale_codes(&w, &regions, &elevation)))
+    let stale = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        checks_code::stale_codes(&w, &regions, &elevation, &coverage)
+    }))
         .unwrap_or_else(|_| {
             vec!["the held digests can't be computed (build/checks_code.rs panicked: its test, checks_code_tests, says where)".into()]
         });

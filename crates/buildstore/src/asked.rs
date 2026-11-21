@@ -48,23 +48,39 @@ pub struct Record {
     /// target's: its key's geometric line): the same, answered by the same code (`answering`), the
     /// same answers.
     pub version: String,
-    /// The coverage's answering code it was answered by (`coverage::ANSWERING`), the cheap test's
-    /// other half; a record put before it was carried, 1.
-    #[serde(default = "first_answering")]
-    pub answering: u32,
+    /// The coverage's answering code it was answered by (`coverage::ANSWERING`, its digest), the
+    /// cheap test's other half (`answering_of`: a record put before it was carried, "1"; one put
+    /// while it was a number, that number).
+    #[serde(default = "first_answering", deserialize_with = "answering_of")]
+    pub answering: String,
     /// The key line the run ran under.
     pub line: String,
 }
 
 /// The answering code of a record put before it was carried (`Record::answering`).
-pub fn first_answering() -> u32 {
-    1
+pub fn first_answering() -> String {
+    "1".into()
+}
+
+/// `Record::answering` as put: the code's digest, or the number it was before it was a digest
+/// (task #1595), as text, which no digest is: such a record is asked again once.
+pub fn answering_of<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Put {
+        Digest(String),
+        Number(u32),
+    }
+    Ok(match Put::deserialize(d)? {
+        Put::Digest(s) => s,
+        Put::Number(n) => n.to_string(),
+    })
 }
 
 /// Whether a record that read `version` of the coverage by the cheap test, answered by code
 /// `answering`, answers as it did under cheap test `now` without asking again: the same version,
 /// answered by this build's code (`coverage::ANSWERING`).
-pub fn as_read(version: &str, answering: u32, now: &str) -> bool {
+pub fn as_read(version: &str, answering: &str, now: &str) -> bool {
     version == now && answering == crate::coverage::ANSWERING
 }
 
@@ -101,7 +117,7 @@ impl Record {
     /// A record of a run that read `version` of the coverage by the cheap test.
     pub fn read_as(cov: &Coverage, version: String, asked: Asked, also: Vec<(String, String)>, line: String) -> Record {
         let a = answers(cov, &asked, also.iter().cloned());
-        Record { asked, also, answers: a, version, answering: crate::coverage::ANSWERING, line }
+        Record { asked, also, answers: a, version, answering: crate::coverage::ANSWERING.into(), line }
     }
 
     /// As put: zstd'd JSON (rail's asks a point of each of the world's rail ways).
@@ -465,7 +481,7 @@ fn line_of(
         Some((content, Prev::Unparsed)) => return Some(changed(now, content)),
         Some((content, Prev::Record(r))) => (content, r),
     };
-    if as_read(&r.version, r.answering, now) {
+    if as_read(&r.version, &r.answering, now) {
         return Some(r.line.clone());
     }
     let also: Vec<(String, String)> = r
@@ -687,29 +703,37 @@ mod tests {
         let rec = |r: &Record| line(&c, Some(("n", Prev::Record(r))), &none).unwrap();
         assert_eq!(rec(&kept), "kept");
         // Answered by code 1, the same answers: asked again (nothing else could tell), its line.
-        let same = Record { answering: 1, line: "same".into(), ..kept.clone() };
-        assert!(!as_read(&same.version, same.answering, &c.version()));
+        let same = Record { answering: "1".into(), line: "same".into(), ..kept.clone() };
+        assert!(!as_read(&same.version, &same.answering, &c.version()));
         assert_eq!(rec(&same), "same");
         // Code 1 answered the point out (its digest that of a cell out): asked again, answered in
         // now, a new line.
         let out = Asking::new(&c);
         assert!(!out.contains(e7(5.7, 45.75)));
         let differs = Record {
-            answering: 1,
+            answering: "1".into(),
             line: "differs".into(),
             answers: Record::new(&c, out.asked(), Vec::new(), String::new()).answers,
             ..kept.clone()
         };
         assert_ne!(rec(&differs), "differs");
         // The same record under this build's code: its line, nothing asked again.
-        let now = Record { answering: crate::coverage::ANSWERING, ..differs.clone() };
+        let now = Record { answering: crate::coverage::ANSWERING.into(), ..differs.clone() };
         assert_eq!(rec(&now), "differs");
         // A record as put before it carried one: code 1's.
         let json = serde_json::to_value(&kept).unwrap();
         let mut old = json.as_object().unwrap().clone();
         old.remove("answering");
+        let parsed: Record = serde_json::from_value(serde_json::Value::Object(old.clone())).unwrap();
+        assert_eq!(parsed.answering, "1");
+        // Task #1595: one put while the code was a number, that number, asked again; one put now,
+        // this build's digest, read as such (its stream parsed as put).
+        old.insert("answering".into(), 2.into());
         let parsed: Record = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
-        assert_eq!(parsed.answering, 1);
+        assert_eq!(parsed.answering, "2");
+        assert!(!as_read(&parsed.version, &parsed.answering, &c.version()));
+        let back = Record::from_bytes(&kept.to_bytes()).unwrap();
+        assert!(as_read(&back.version, &back.answering, &c.version()));
     }
 
     /// Task #1590 review: a record put as ever (zstd'd JSON, level 9, byte for byte), read as its

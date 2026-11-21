@@ -45,9 +45,10 @@ const KEEP_GONE: Duration = Duration::from_secs(14 * 86400);
 struct Head {
     fmt: u32,
     version: String,
-    /// buildstore::asked::Record::answering (a head kept before it was carried: its record's, 1).
-    #[serde(default = "buildstore::asked::first_answering")]
-    answering: u32,
+    /// buildstore::asked::Record::answering, as its `answering_of` reads it (a head kept before it
+    /// was carried: "1").
+    #[serde(default = "buildstore::asked::first_answering", deserialize_with = "buildstore::asked::answering_of")]
+    answering: String,
     line: String,
     #[serde(default)]
     reads: Option<Vec<String>>,
@@ -65,7 +66,7 @@ impl Head {
         Head {
             fmt: buildstore::asked::RECORD_FMT,
             version: r.version.clone(),
-            answering: r.answering,
+            answering: r.answering.clone(),
             line: r.line.clone(),
             reads: Some(reads),
             size,
@@ -618,7 +619,7 @@ impl TerrainTiles {
     pub fn answered(&self, c: &str, r: &buildstore::asked::Record, size: u64, now: &str, line: &str) {
         let h = Head {
             version: now.to_string(),
-            answering: buildstore::coverage::ANSWERING,
+            answering: buildstore::coverage::ANSWERING.into(),
             line: line.to_string(),
             ..Head::of(r, size)
         };
@@ -635,8 +636,10 @@ impl TerrainTiles {
     /// geometry for a target's, and the answering code it was answered by) and the line it ran under
     /// (`asked_heads`), and its file's size (bytes; 0: not known): Some(None) for one that doesn't
     /// parse, None while it can't be read now.
-    pub fn asked_head(&self, c: &str) -> Option<Option<(String, u32, String, u64)>> {
-        self.asked_heads.get(c).map(|h| h.as_ref().map(|h| (h.version.clone(), h.answering, h.line.clone(), h.size)))
+    pub fn asked_head(&self, c: &str) -> Option<Option<(String, String, String, u64)>> {
+        self.asked_heads
+            .get(c)
+            .map(|h| h.as_ref().map(|h| (h.version.clone(), h.answering.clone(), h.line.clone(), h.size)))
     }
 
     /// The targets of other steps a target's record of content name `c` says its run read in
@@ -1272,7 +1275,7 @@ mod tests {
             [good, bad, gone].iter().map(|c| (c.split('.').next().unwrap().to_string(), c.to_string())).collect();
         let mut t = TerrainTiles::new(Some(d.path().join("kept")));
         t.load_asked(&root, &m);
-        assert_eq!(t.asked_head(good), Some(Some(("geo".into(), 0, "l".into(), n))));
+        assert_eq!(t.asked_head(good), Some(Some(("geo".into(), String::new(), "l".into(), n))));
         let reads = ["terrain-lo 3/4/2".to_string(), "terrain-lo 3/5/2".to_string()];
         assert_eq!(t.asked_reads(good), Some(Some(&reads[..])));
         assert_eq!(t.asked_head(bad), Some(None));
@@ -1289,7 +1292,7 @@ mod tests {
         std::fs::rename(&nas_good, d.path().join("aside")).unwrap();
         let mut again = TerrainTiles::new(Some(d.path().join("kept")));
         again.load_asked(&root, &m);
-        assert_eq!(again.asked_head(good), Some(Some(("geo".into(), 0, "l".into(), n))));
+        assert_eq!(again.asked_head(good), Some(Some(("geo".into(), String::new(), "l".into(), n))));
         assert_eq!(again.asked_reads(good), Some(Some(&reads[..])));
         // A head kept by another record format, or a peaks record's without what its questions
         // read (its waits read them): read again from the NAS (here, gone: unread).
@@ -1312,13 +1315,13 @@ mod tests {
         with_plain.insert("work/asked/pois/6-1-5".into(), plain.into());
         let mut other = TerrainTiles::new(Some(d.path().join("kept")));
         other.load_asked(&root, &with_plain);
-        assert_eq!(other.asked_head(plain), Some(Some(("geo".into(), 1, "old".into(), 0))));
+        assert_eq!(other.asked_head(plain), Some(Some(("geo".into(), "1".into(), "old".into(), 0))));
         assert_eq!(other.asked_reads(plain), Some(Some(&[][..])));
         assert!(!other.unread.contains_key(plain));
         let mut other = TerrainTiles::new(Some(d.path().join("kept")));
         std::fs::rename(d.path().join("aside"), &nas_good).unwrap();
         other.load_asked(&root, &m);
-        assert_eq!(other.asked_head(good), Some(Some(("geo".into(), 0, "l".into(), n))));
+        assert_eq!(other.asked_head(good), Some(Some(("geo".into(), String::new(), "l".into(), n))));
         assert_eq!(other.asked_reads(good), Some(Some(&reads[..])));
     }
 
@@ -1357,14 +1360,14 @@ mod tests {
         let geo = |t: &str| crate::agent::idents::clip_geo(&c, codecs::tile::TileId::parse(t).unwrap());
         for (t, hash, answers) in [(same, "1111111111111111", None), (differs, "2222222222222222", Some(&wrong))] {
             let mut r = Record::read_as(&c, geo(t), asked.clone(), Vec::new(), format!("ran {t}"));
-            r.answering = 1;
+            r.answering = "1".into();
             if let Some(a) = answers {
                 r.answers = a.clone();
             }
             put(target_logical("pois", t), hash, &r);
         }
         let mut world = Record::new(&c, asked.clone(), Vec::new(), "ran rail".into());
-        world.answering = 1;
+        world.answering = "1".into();
         put(logical("rail"), "3333333333333333", &world);
         let world = Record { answers: wrong.clone(), line: "ran bld-fetch".into(), ..world };
         put(logical("bld-fetch"), "4444444444444444", &world);
@@ -1437,9 +1440,11 @@ mod tests {
         let (old, fresh, none) = ("6/28/17", "6/27/17", "6/26/17");
         let geo = |t: &str| crate::agent::idents::clip_geo(&c, codecs::tile::TileId::parse(t).unwrap());
         let mut m: BTreeMap<String, String> = BTreeMap::new();
-        for (t, hash, answering) in [(old, "1111111111111111", 1), (fresh, "2222222222222222", 2)] {
+        for (t, hash, answering) in
+            [(old, "1111111111111111", "1"), (fresh, "2222222222222222", buildstore::coverage::ANSWERING)]
+        {
             let mut r = Record::read_as(&c, geo(t), asked.clone(), Vec::new(), format!("ran {t}"));
-            r.answering = answering;
+            r.answering = answering.into();
             let content = format!("{}.{hash}.json.zst", target_logical("pois", t));
             let p = d.path().join("nas").join(&content);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

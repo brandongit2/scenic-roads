@@ -1573,15 +1573,16 @@ pub fn fingerprint_of(shapes: &[Shape], b: [i32; 4]) -> String {
 
 // ---- what a run asked of the coverage ------------------------------------------------------------
 
-/// The version of how the coverage works out its answers to what a run asked (`Coverage::answers`:
-/// `contains`, `meets_rect`, `meets_rect_all`, `contains_cell`, `country_at`, `country_cell`, and
-/// the grids and edge trees they read). Neither `Coverage::version` nor `fingerprint` reads it: they
-/// digest the rings, buffer and water, so a change to the answering code moves no identity. A
-/// record (buildstore::asked::Record) carries the version it was answered by in its cheap test, so
-/// once this is bumped every record is asked again, once, and only those answered differently move
-/// their key. Bumped with any change that may answer a question differently (2: task #1462's
-/// centre parity at the whole-unit centre).
-pub const ANSWERING: u32 = 2;
+/// The digest of the code the coverage works out its answers to what a run asked by
+/// (`Coverage::answers`: `contains`, `meets_rect`, `meets_rect_all`, `contains_cell`, `country_at`,
+/// `country_cell`, and the grids and edge trees they read, as `Shape::new` builds them; with all
+/// they name: the inputs crate's build/checks_code.rs `answering_code`). Neither
+/// `Coverage::version` nor `fingerprint` reads it: they digest the rings, buffer and water, so a
+/// change to the answering code moves no identity. A record (buildstore::asked::Record) carries the
+/// digest it was answered by in its cheap test, so once that code changes every record is asked
+/// again, once, and only those answered differently move their key. Held to the code by the inputs
+/// crate's build (`stale_codes`: a warning naming the value to set, and check.sh's guards fail).
+pub const ANSWERING: &str = "02663a41b0a70e3afdebab9a000e1e07";
 
 /// The zoom of the cells a run's point questions are kept by (`Asking::asked`): a cell whose
 /// neighbourhood answers every point in it alike is kept as that one answer, not its points. A
