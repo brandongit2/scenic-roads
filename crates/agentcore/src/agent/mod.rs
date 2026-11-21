@@ -10544,7 +10544,7 @@ fn first_secs(step: &str) -> f64 {
         "terrain-hi" => 25.0,
         "terrain-lo" => 60.0,
         "slope-hi" => 10.0,
-        // (A z10 tile of dense lidar to z16, task #639's measure on the M4: see docs/phase-times.md.)
+        // (A z10 tile of dense lidar to z16, task #639's measure on the M4.)
         "terrain-deep" => 100.0,
         "slope-deep" => 30.0,
         "slope-lo" => 15.0,

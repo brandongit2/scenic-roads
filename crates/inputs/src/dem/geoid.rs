@@ -438,7 +438,8 @@ impl<'a> Grids<'a> {
     /// terrain-deep's CPU; a deep chunk's points share a few corners). The lattice divides
     /// EGM2008's 2.5′ grid and its half, so within its cells the result is its own bilinear,
     /// to rounding; across a coarser grid's cell edge or a finer grid it differs by the grid's
-    /// curvature over 7.5″ (measured: docs/phase-times.md). A point read exactly where a corner
+    /// curvature over 7.5″ (measured on terrain-deep 10/258/345, HRDEM 1 m: 26 of 328 M pixels a
+    /// quantum off, 1–2 cm, the mean 0.000 m). A point read exactly where a corner
     /// has no value or its corners were served by different sources (a grid's edge, a link's
     /// grids meeting).
     pub fn offsets(&self, c: &Conversion, lon: &[f64], lat: &[f64]) -> Result<Vec<f64>> {

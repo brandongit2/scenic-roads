@@ -142,9 +142,9 @@ names, webpenc as now).
    and buildstore; no pipeline dependency.
 6. Step families. They are not independent: modgraph.py showed trees → terrain (treepacks packs
    its layers by terrain::layers), roads → trees and terrain (unit → trees, landcover, road_terrain;
-   stage → the terrain's packs), names → terrain (ovconv → layers; gtfs → lakefill, rail; its
-   three items of roads went below in step 7b: `tiles_in` to roadcore::geo, `FERRY_LINES` to
-   inputs::inputs::gtfs, `Cand` to codecs::marks), bld → names and roads (bld → heritage;
+   stage → the terrain's packs), names → terrain (ovconv → layers; gtfs → lakefill, rail;
+   none to roads: `tiles_in` is roadcore::geo's, `FERRY_LINES` inputs::inputs::gtfs', `Cand`
+   codecs::marks'), bld → names and roads (bld → heritage;
    buildtiles → reach, stage), and pipeline's offload → bld, trees, unit (only `run_task` and
    `task_kind`: the offload crate the families name is below them all). So the crates stack:
    inputs, then terrain; then trees and roads one after the other, landmarks beside them; then bld.
@@ -167,7 +167,7 @@ names, webpenc as now).
      filterprops, interest, items, pageviews, labels, areadetails, whsshapes), the rest in 6e
      (heritage, ferries, gtfs, railfeeds, ovconv, markconv, marksjob, namestodo). ~15.9k lines
      with their tests (6 Nov 2026), on det, roadcore, store, names, pyport, codecs, jobrt,
-     buildstore, coordwire, inputs and terrain (and roads until step 7b).
+     buildstore, coordwire, inputs and terrain.
    - **bld** (built, step 6e): bld (the 3D buildings) and buildtiles (the roadside buildings).
      ~9.6k lines with their tests (6 Nov 2026), on det, roadcore, store, names, pyport, codecs,
      jobrt, buildstore, offload, landmarks, inputs, terrain and roads. The free space its steps
@@ -246,8 +246,7 @@ programs' names unchanged. Files paused branches edit (#879: agent/steps.rs, age
    agent and out); the test hooks other modules' tests use (resume_log::STOP_AFTER,
    budget::TEST_RESOLVE, timings::reset) sit behind a `testkit` feature. cli and net were left
    for #883 (cli's `program` and `TOOLS` moved in 6d; #883 edits only `scenic gc`'s flags),
-   nasread's reading for after #923. The step modules named the
-   moved items through the agent's paths (`crate::agent::jobs::report`) until step 6b.
+   nasread's reading for after #923.
 4. **buildstore** (built): out, handoff, rawpack, localread, costin, coverage, outlines, fetch,
    geotiff into `crates/buildstore`, with agent/recipes.rs (`recipes`), `inputs_folder` (from
    inputs) and `nasssh` (from osmpass); pipeline re-exports the modules at their old paths. The
@@ -283,8 +282,7 @@ programs' names unchanged. Files paused branches edit (#879: agent/steps.rs, age
 6. **coordination**: built as agentcore (6f4).
 7. **After the split** (§7): 7a (built) the map server off pipeline and agentcore; 7b (built)
    landmarks beside trees and roads; then §7.4.
-8. Path rewrites: the step modules' were step 6b's, the server's 7a's; the rest (the plan's, the
-   binaries') per crate as it moves, `crate::x` → `<crate>::x`, and the re-exports dropped.
+8. Path rewrites: per crate as it moves, `crate::x` → `<crate>::x`, and the re-exports dropped.
 
 ## 5. Measurements
 

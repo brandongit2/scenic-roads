@@ -392,8 +392,8 @@ async function run() {
       check("version: no service worker registered, no shell- cache kept", await js(`navigator.serviceWorker.getRegistrations().then((r) => r.length === 0)`) && !(await js(`caches.keys().then((k) => k.some((n) => n.startsWith("shell-")))`)));
     }
 
-    // The map (#685): in its own panel, no tabs over it, no fade setting, published tiles off at
-    // first; a step's legend item solos it while hovered (a mouse) and holds it on a click or tap,
+    // The map (#685): in its own panel, no tabs over it, no fade setting, published tiles drawn
+    // only for a step soloed; a step's legend item solos it while hovered (a mouse) and holds it on a click or tap,
     // its published tiles painted by age; the age controls (#629): the timeline's marks, a mark
     // hovered lights its tiles; the range's inputs swap two times out of order and refuse two spans.
     {

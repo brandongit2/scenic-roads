@@ -19,7 +19,8 @@ z6 tile extracts ~58 GB; basemap 28.6 GB (Planetiler needs ~6× its 16.3 GB inpu
 The NAS holds about two passes' sources at most (a retired pass's go 14 days after the next
 completes).
 
-**Time, measured:** docs/phase-times.md (per step and per phase, from `scenic timings`).
+**Time, measured:** per step and per phase, live on the build page (docs/pool.md §10, Phase
+shares) and from `scenic timings`.
 
 A tail task on the other Mac fetches 0.65–1 GB at 2–6 MB/s (the Macs reach each other over Wi-Fi at
 about 4 MB/s; the NAS at 25–55 MB/s), so a tail is worth offering only to a Mac that would otherwise

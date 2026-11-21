@@ -42,7 +42,7 @@ pub const NEAR: f64 = 1.25;
 /// two: on the M1's Wi-Fi the NAS's whole reads of a few KB to a few MB took one to four times
 /// their floor at 8–16 in flight, the link full, not the NAS loaded; at two the limit was halved
 /// every few seconds, down to 2–3, and `terrain-same 3/7/6` was 3 % slower than main, whose 16
-/// readers had no limit; at three as quick: docs/phase-times.md §4f.)
+/// readers had no limit; at three as quick, task #1096.)
 pub const SLOW: f64 = 3.0;
 /// The weight of a read's latency in its class's smoothed one (an exponential average: about the
 /// last eight reads).
