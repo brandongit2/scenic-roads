@@ -5,7 +5,7 @@ licence_url = "https://www.donneesquebec.ca/licence/"
 source = "https://www.donneesquebec.ca/recherche/dataset/donnees-lidar-du-quebec"
 theme = "terrain"
 availability = "open"
-notes = "Two products of the province's lidar. The classified point clouds: the download index's latest 1 km tiles (IndexTelechargementLidarPlusRecent; the 229,001 tiles it has replaced, IndexTelechargementLidarHistorique, left out), by project, each tile's density as stated (`DENSITE`, \"10 pts/m2\", taken as its nominal spacing) and its acquisition's year (`DATE_ACQUISITION`). The 1 m bare-earth model (MNT) of the derived products: the 1:20,000 sheets of its download-link index (URL_Lidar.geojson), its cell as the dataset states it; the sheets state no year. The WFS answers name urn:ogc:def:crs:EPSG::4617 and are longitude first."
+notes = "Two products of the province's lidar. The classified point clouds: the download index's latest 1 km tiles (IndexTelechargementLidarPlusRecent) and the tiles they replaced, still downloadable (IndexTelechargementLidarHistorique: an older survey may be the finer), each by project, each tile's density as stated (`DENSITE`, \"10 impulsions/m2\", \"10 pts/m2\" or \"1 pt/m2\", taken as its nominal spacing) and its acquisition's year (`DATE_ACQUISITION`). The 1 m bare-earth model (MNT) of the derived products: the 1:20,000 sheets of its download-link index (URL_Lidar.geojson), its cell as the dataset states it; the sheets state no year. The WFS answers name urn:ogc:def:crs:EPSG::4617 and are longitude first."
 
 [[piece]]
 id = "points"
@@ -19,7 +19,23 @@ by = ["PROJET"]
 name = "PROJET"
 tolerance_m = 100
 [piece.metrics]
-spacing_m = { field = "DENSITE", text = "pts", density = true }
+spacing_m = [{ field = "DENSITE", text = "pt", density = true }, { field = "DENSITE", text = "impulsion", density = true }]
+year = { field = "DATE_ACQUISITION", date = "iso" }
+
+[[piece]]
+id = "historique"
+label = "Nuages de points remplacés (index historique)"
+method = "wfs"
+class = "index"
+url = "https://servicesvecto3.mern.gouv.qc.ca/geoserver/Index_Telechargement_Lidar_Pub/wfs"
+type = "IndexTelechargementLidarHistorique"
+fields = ["PROJET", "DENSITE", "DATE_ACQUISITION", "SHAPE_S"]
+page = 10000
+by = ["PROJET"]
+name = "PROJET"
+tolerance_m = 100
+[piece.metrics]
+spacing_m = [{ field = "DENSITE", text = "pt", density = true }, { field = "DENSITE", text = "impulsion", density = true }]
 year = { field = "DATE_ACQUISITION", date = "iso" }
 
 [[piece]]
