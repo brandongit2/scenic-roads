@@ -25,7 +25,8 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    // (Its folder: within the scratch root, never the repo's.)
+    std::fs::create_dir_all(p.ancestors().nth(1).unwrap()).unwrap();
     std::fs::write(p, bytes).unwrap();
 }
 
@@ -63,7 +64,11 @@ fn fixture(root: &Path) -> Vec<String> {
         inputs::inputs::translations::UNIT,
         &[("fr.jsonl", "{\"n\": \"Lac Noir\", \"kind\": \"other\", \"langs\": [\"fr\"], \"main\": null, \"sub\": \"Black Lake\", \"via\": \"test\"}\n")],
     );
-    let de = accept(root, inputs::inputs::descriptions::UNIT, &[("landmarks.jsonl", "{\"qid\": \"Q1\", \"long\": \"A lake.\"}\n")]);
+    let de = accept(
+        root,
+        inputs::inputs::descriptions::UNIT,
+        &[("landmarks.jsonl", "{\"qid\": \"Q1\", \"long\": \"A lake.\"}\n")],
+    );
     vec!["--translations-index".into(), tr, "--descriptions-index".into(), de]
 }
 
