@@ -628,7 +628,7 @@ drawn as a raster.
 - **Checked** against full detail (8 Oct, Planetiler 0.10.2) over 137 views, the screen in the
   app's colours against full detail rendered and shrunk in linear light: visible difference about
   0.03 % (0.15 % on the densest small-water views), against 7.7 % for the earlier dots over
-  polygons. No tool repeats the check for a new Planetiler (not built).
+  polygons. No tool compares a new Planetiler jar's water.
 - **Lakes filled from Canada's own data** (`inputs::lakefill`; the `lakefill` step once a pass,
   before the water, and the `lakefill` tool). OSM's CanVec import skipped some map sheets, whose
   small lakes vanish in rectangles.

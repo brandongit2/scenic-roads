@@ -1586,7 +1586,7 @@ fn buildinfo_version(props: &str) -> Option<&str> {
 
 /// Stops on a Planetiler jar other than the one the water layer was checked against
 /// (inputs::water::PLANETILER_VERSION: its own `buildinfo.properties` says which it is), so a
-/// new one's basemap isn't drawn until its z14 water is checked again as full detail.
+/// new one's basemap isn't drawn until it's pinned. No tool compares a new jar's water.
 pub fn check_planetiler(jar: &Path) -> Result<()> {
     let o =
         store::spawn::output(store::spawn::command("/usr/bin/unzip").arg("-p").arg(jar).arg("buildinfo.properties"))
@@ -1596,7 +1596,7 @@ pub fn check_planetiler(jar: &Path) -> Result<()> {
     let v =
         buildinfo_version(&props).with_context(|| format!("no version in {}'s buildinfo.properties", jar.display()))?;
     let pinned = crate::water::PLANETILER_VERSION;
-    ensure!(v == pinned, "{} is Planetiler {v}, but the water layer was checked against Planetiler {pinned}'s z14 water (inputs::water, docs/steps.md): check {v}'s against it, then pin it", jar.display());
+    ensure!(v == pinned, "{} is Planetiler {v}, but the water layer was checked against Planetiler {pinned}'s z14 water (inputs::water, docs/steps.md); no tool compares a new jar's water: pinning {v} takes its water unchecked", jar.display());
     Ok(())
 }
 
