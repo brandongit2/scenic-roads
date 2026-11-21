@@ -432,7 +432,8 @@ mod tests {
     }
 
     /// Task #1593 (docs/pool.md §7.10): a to-do folder's writers (inputs::inputs::Todo), one at a
-    /// time by its lease through the proxy: a second waits while the first holds it; once the
+    /// time by its lease through the proxy: a holder whose lease lapsed writes nothing more, even
+    /// with no other taking it; a second waits while the first holds it; once the
     /// first's lapses, the second takes it and the first writes nothing more (its file never made),
     /// so the two never both write; a holder the lead can't confirm writes nothing either.
     #[test]
@@ -441,6 +442,15 @@ mod tests {
         let root = store::nasfs::NasRoot::local_for_test(d.path().join("nas"));
         let (c, p, at) = leading(d.path());
         let unit = inputs::inputs::translations::UNIT;
+        let lapse = || c.shared.lock().unwrap().small.leases.get_mut("todo-translations").unwrap().until = 1;
+        let dir = inputs::inputs::todo_dir(&root, unit);
+        // (Lapsed and taken by none: its holder writes nothing more all the same.)
+        let gone = inputs::inputs::Todo::open(&root, unit, Some(&at)).unwrap();
+        lapse();
+        let e = gone.put("lapsed.jsonl", b"0\n").unwrap_err();
+        assert!(format!("{e:#}").contains("lapsed"), "{e:#}");
+        assert!(!dir.join("lapsed.jsonl").exists());
+        drop(gone);
         let first = inputs::inputs::Todo::open(&root, unit, Some(&at)).unwrap();
         first.put("fr.jsonl", b"1\n").unwrap();
         assert!(c.shared.lock().unwrap().small.leases.contains_key("todo-translations"));
@@ -455,13 +465,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!taken.is_set(), "held: the second waits");
         // (The first's lease lapses: the second takes it; the first writes nothing more.)
-        c.shared.lock().unwrap().small.leases.get_mut("todo-translations").unwrap().until = 1;
+        lapse();
         taken.wait("lapsed: taken by the second");
         let second = second.join().unwrap();
         let e = first.put("de.jsonl", b"2\n").unwrap_err();
         assert!(format!("{e:#}").contains("nothing written"), "{e:#}");
         assert!(first.remove("fr.jsonl").is_err());
-        let dir = inputs::inputs::todo_dir(&root, unit);
         assert!(!dir.join("de.jsonl").exists() && dir.join("fr.jsonl").exists(), "the first wrote nothing more");
         second.put("de.jsonl", b"3\n").unwrap();
         assert_eq!(dir.join("de.jsonl").read().unwrap(), b"3\n");
