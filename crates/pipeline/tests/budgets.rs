@@ -55,9 +55,9 @@ const BYPASS: &[(&str, &str, &str)] = &[
         "the hold and the retries told to the proxy itself, on this Mac (budget::seen, budget::retried)",
     ),
     (
-        "crates/agentcore/src/answers.rs",
+        "crates/jobrt/src/budget/lease.rs",
         ".proxy(None)",
-        "the answers' lease asked of the proxy itself, on this Mac (/lease/answers)",
+        "the NAS writers' leases asked of the proxy itself, on this Mac (/lease/<name>)",
     ),
     (
         "crates/jobrt/src/budget/proxy.rs",
