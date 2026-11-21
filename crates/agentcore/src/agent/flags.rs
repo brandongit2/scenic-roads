@@ -832,6 +832,21 @@ mod tests {
     /// Nothing free, but work of a shared step held behind another step that waits too (4 Nov:
     /// slope-hi behind terrain-root): the flag names both waits, never "nothing offered" alone.
     #[test]
+    fn gcs_queue_held_flags_nothing_and_leaves_the_plan_complete() {
+        // (Task #1136: what holds GC's queue is a notice, not a wait: the lead's free slot raises
+        // no idle flag for it, and its plan with nothing else left is complete.)
+        let mut st = lead();
+        st.packing.insert(st.host.clone(), "nothing offered".into());
+        st.notices = vec![crate::agent::Notice {
+            what: crate::agent::gcqueue::HELD.into(),
+            why: "3 names queued, none due: held by their hour's grace (all of them)".into(),
+        }];
+        assert!(idle(crate::agent::seam::for_tests(), &st, &[]).is_empty());
+        let words = nothing_words(crate::agent::seam::for_tests(), &st.waiting, true, None);
+        assert_eq!(words, "the plan is complete: no job is left to offer");
+    }
+
+    #[test]
     fn an_idle_mac_names_the_wait_its_work_is_held_behind() {
         let mut st = lead();
         st.packing.insert("m1".into(), "nothing offered is free to take: 3 held by jobs".into());

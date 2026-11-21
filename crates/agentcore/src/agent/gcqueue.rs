@@ -24,7 +24,49 @@
 use crate::pool::journal::Entry;
 use crate::pool::records::Records;
 use jobrt::jobid::JobId;
-pub use store::map::gc::{GcQueue, Holders, Queued, Refused, CURSOR_TTL_S, FILE, GRACE_S};
+pub use store::map::gc::{GcQueue, Holders, Holding, Queued, Refused, CURSOR_TTL_S, FILE, GRACE_S};
+
+/// The notice's `what` for what holds GC's queue (`holding_words`; crate::agent::plan's gc_work).
+pub const HELD: &str = "GC's queue";
+
+/// What holds GC's queued names none of which is due (`GcQueue::holding`), in words for the
+/// status's waiting line (task #1136): each holder and the names it keeps, the most first, times
+/// in UTC. None when nothing is queued.
+pub fn holding_words(h: &Holding) -> Option<String> {
+    if h.queued == 0 {
+        return None;
+    }
+    let at = |t: u64| {
+        let d = jobrt::timings::day_of(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t));
+        format!("{d} {:02}:{:02}Z", t % 86400 / 3600, t % 3600 / 60)
+    };
+    let n = super::progress::grouped;
+    let of = |k: usize| if k == h.queued { "all".to_string() } else { n(k) };
+    let mut by: Vec<(usize, String)> = Vec::new();
+    if h.records_unseen {
+        by.push((h.queued, "the build's records, not yet seen since the lead started".into()));
+    }
+    for (name, c, k) in &h.cursors {
+        by.push((*k, format!("{name}'s cursor at seq {}, last heard {} ({} of them)", c.seq, at(c.heard), of(*k))));
+    }
+    if let Some(t) = h.lease_from.filter(|_| h.lease > 0) {
+        by.push((h.lease, format!("a live lease from {} ({} of them)", at(t), of(h.lease))));
+    }
+    if h.grace > 0 {
+        let ends = h.grace_ends.map(|e| format!(", the first out of it at {}", at(e))).unwrap_or_default();
+        by.push((h.grace, format!("their hour's grace ({} of them{ends})", of(h.grace))));
+    }
+    if h.not_taken > 0 {
+        by.push((
+            h.not_taken,
+            format!("a pass in progress, whose sources no chunk takes yet ({} of them)", of(h.not_taken)),
+        ));
+    }
+    by.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+    let s = if h.queued == 1 { "" } else { "s" };
+    let held: Vec<String> = by.into_iter().map(|(_, w)| w).collect();
+    Some(format!("{} name{s} queued, none due: held by {}", n(h.queued), held.join("; ")))
+}
 
 /// A job id as the queue keeps it (its lease order).
 pub fn lease(l: JobId) -> store::map::gc::Lease {

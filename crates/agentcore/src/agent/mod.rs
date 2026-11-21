@@ -1414,10 +1414,11 @@ pub struct Notice {
     pub why: String,
 }
 
-/// The notices for jobs running an older app than their Mac's agent (`Capacity::old_app`, each
-/// Mac's as its lead last heard it): taken over at an update, they run that release's code to
-/// their end (task #688).
-fn old_app_notices(capacity: &[(String, crate::coord::Capacity)]) -> Vec<Notice> {
+/// The status's notices: the jobs running an older app than their Mac's agent (`Capacity::old_app`,
+/// each Mac's as its lead last heard it), which, taken over at an update, run that release's code
+/// to their end (task #688); then what holds GC's queue, as the last plan found it (`gc_held`:
+/// plan::PlanView::gc_held, task #1136).
+fn notices(capacity: &[(String, crate::coord::Capacity)], gc_held: Option<Notice>) -> Vec<Notice> {
     capacity
         .iter()
         .flat_map(|(mac, c)| {
@@ -1429,6 +1430,7 @@ fn old_app_notices(capacity: &[(String, crate::coord::Capacity)]) -> Vec<Notice>
                 ),
             })
         })
+        .chain(gc_held)
         .collect()
 }
 
@@ -1445,11 +1447,10 @@ fn nas_wait_lines(waiting: &mut Vec<Waiting>, waits: Vec<(String, String, u64)>,
         waiting.push(Waiting { what: "the NAS".into(), why: format!("{h}: new jobs wait {WHY}"), step: None });
     }
     for (step, t, min) in waits {
-        waiting.push(Waiting {
-            what: format!("{step} {t}"),
-            why: format!("waiting {min} min{by} {WHY}"),
-            step: Some(step),
-        });
+        // (A quiet step's job, of no target: held for a quiet NAS, coord::Coordinator::nas_waits.)
+        let (what, quiet) =
+            if t.is_empty() { (step.clone(), " for a quiet NAS,") } else { (format!("{step} {t}"), "") };
+        waiting.push(Waiting { what, why: format!("waiting {min} min{by}{quiet} {WHY}"), step: Some(step) });
     }
 }
 
@@ -5072,7 +5073,7 @@ impl Agent {
             conditions: c,
             test_disk_extra_mb: Some(cond::test_disk_extra_mb()).filter(|&m| m > 0),
             waiting,
-            notices: old_app_notices(&capacity),
+            notices: notices(&capacity, view.gc_held.clone()),
             recent: self.mem.recent.clone(),
             regions,
             bad_recipes: bad,
@@ -10679,6 +10680,11 @@ mod tests {
         assert_eq!(w.len(), 3, "{w:?}");
         assert!(w[1].what == "the NAS" && w[1].why.starts_with("NAS work paced to 35 %"), "{w:?}");
         assert!(w[2].why.starts_with("waiting 50 min, NAS work paced"), "{w:?}");
+        // (A quiet step's job, of no target (task #1136): held for a quiet NAS, said by its step.)
+        nas_wait_lines(&mut w, vec![("gc".into(), String::new(), 40)], None);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(w[1].what, "gc");
+        assert_eq!(w[1].why, "waiting 40 min for a quiet NAS, for room in the pool's NAS budget (docs/pool.md §7.7)");
         nas_wait_lines(&mut w, Vec::new(), None);
         assert_eq!(w.len(), 1, "granted: gone");
     }
@@ -17615,7 +17621,8 @@ mod tests {
     /// `current` moves twice the agent then lists that version as a running job's (the map server's
     /// updater keeps it).
     /// Task #688: each Mac's jobs on an older app (`Capacity::old_app`, as the lead last heard it)
-    /// are notices in the lead's status, by Mac, job and app.
+    /// are notices in the lead's status, by Mac, job and app; what holds GC's queue follows them
+    /// (task #1136).
     #[test]
     fn jobs_on_an_older_app_are_noticed() {
         let cap = |old: &[(&str, &str)]| crate::coord::Capacity {
@@ -17625,13 +17632,15 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let n = old_app_notices(&[
-            ("m4".into(), cap(&[("terrain-hi 6/48/16", "20261025-1051-940d8881")])),
-            ("mini".into(), cap(&[])),
-        ]);
-        assert_eq!(n.len(), 1);
+        let gc = Notice { what: crate::agent::gcqueue::HELD.into(), why: "1 name queued, none due".into() };
+        let n = notices(
+            &[("m4".into(), cap(&[("terrain-hi 6/48/16", "20261025-1051-940d8881")])), ("mini".into(), cap(&[]))],
+            Some(gc.clone()),
+        );
+        assert_eq!(n.len(), 2);
         assert_eq!(n[0].what, "m4: terrain-hi 6/48/16");
         assert!(n[0].why.starts_with("runs app 20261025-1051-940d8881, older than its agent's"), "{}", n[0].why);
+        assert_eq!(n[1], gc);
     }
 
     #[test]

@@ -52,6 +52,9 @@
 //   --flag KIND:MAC:SAID  the lead's status in /api/swarm given that flag too (agent::flags::Flag:
 //                     #1158's away, "away:m1:m1: 2 jobs held, …"); the Overview's alerts then
 //                     checked for it (chrome-flag)
+//   --notice WHAT:WHY  the lead's status in /api/swarm given that notice too (agent::Notice: task
+//                     #1136's "GC's queue:… names queued, none due: held by …"); the Overview's
+//                     alerts then checked for its line (chrome-notice)
 //   --only-map        only the map's checks (its solo, its age controls) and screenshots
 //   --job-id ID       job ID's page checked too (/job/ID, #1105); `--job FILE`: every job's view
 //                     answered from FILE (GET /api/job/<id>), ID 1-1 by default; `--timings FILE`
@@ -135,6 +138,7 @@ const PHASE_TIMES = arg("--phase-times", null);
 const OVER_BOUND = arg("--over-bound", null)?.split(":") ?? null;
 const LOOP_STUCK = arg("--loop-stuck", null)?.split(/:(.*)/s) ?? null;
 const FLAG = arg("--flag", null)?.match(/^([^:]+):([^:]+):(.*)$/s)?.slice(1) ?? null;
+const NOTICE = arg("--notice", null)?.match(/^([^:]+):(.*)$/s)?.slice(1) ?? null;
 const ZOOM_ON = arg("--zoom-on", null)?.split(",").map(Number) ?? null;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml" };
 // A call forwarded to the agent, its answer to `res`: its status and body (`edit(body)` → the body
@@ -241,7 +245,7 @@ function serve() {
           return res.end(JSON.stringify(a));
         }
         // (The swarm's answer with this server's own: its pause, and the options' changes.)
-        forward(res, "POST", url.pathname, out, call === "swarm" && ((b) => { const o = { ...JSON.parse(b), pause: fake.pause }; if (shifted && o.agent) o.agent.forecast = shifted; if (PHASE_TIMES && o.agent) o.agent.phase_times = { ...JSON.parse(readFileSync(PHASE_TIMES, "utf8")), at: Math.floor(Date.now() / 1000) }; if (OVER_BOUND && o.agent) { const ps = (o.agent.phase_shares ||= {}); ps[OVER_BOUND[0]] = { runs: 3, phases: [], ...ps[OVER_BOUND[0]], over_bound: { runs: 2, gap_s: +OVER_BOUND[1], bound_s: 300 } }; } if (LOOP_STUCK && o.agent) Object.assign(o.agent, { loop_age_s: +LOOP_STUCK[0], loop_stuck_s: 300, loop_phase: LOOP_STUCK[1] || undefined }); if (FLAG && o.agent) o.agent.flags = [...(o.agent.flags || []), { kind: FLAG[0], mac: FLAG[1], said: FLAG[2] }]; if (FORECAST === "none" && o.agent) delete o.agent.forecast; if (HISTORY) Object.assign(o, { seq: HISTORY.at(-1)?.seq ?? 0, epoch: "touch-test history" }); return JSON.stringify(o); }));
+        forward(res, "POST", url.pathname, out, call === "swarm" && ((b) => { const o = { ...JSON.parse(b), pause: fake.pause }; if (shifted && o.agent) o.agent.forecast = shifted; if (PHASE_TIMES && o.agent) o.agent.phase_times = { ...JSON.parse(readFileSync(PHASE_TIMES, "utf8")), at: Math.floor(Date.now() / 1000) }; if (OVER_BOUND && o.agent) { const ps = (o.agent.phase_shares ||= {}); ps[OVER_BOUND[0]] = { runs: 3, phases: [], ...ps[OVER_BOUND[0]], over_bound: { runs: 2, gap_s: +OVER_BOUND[1], bound_s: 300 } }; } if (LOOP_STUCK && o.agent) Object.assign(o.agent, { loop_age_s: +LOOP_STUCK[0], loop_stuck_s: 300, loop_phase: LOOP_STUCK[1] || undefined }); if (FLAG && o.agent) o.agent.flags = [...(o.agent.flags || []), { kind: FLAG[0], mac: FLAG[1], said: FLAG[2] }]; if (NOTICE && o.agent) o.agent.notices = [...(o.agent.notices || []), { what: NOTICE[0], why: NOTICE[1] }]; if (FORECAST === "none" && o.agent) delete o.agent.forecast; if (HISTORY) Object.assign(o, { seq: HISTORY.at(-1)?.seq ?? 0, epoch: "touch-test history" }); return JSON.stringify(o); }));
       });
       return;
     }
@@ -599,6 +603,17 @@ async function run() {
       check("flag: the overview's alerts say it", await js(`document.body.innerText.includes(${JSON.stringify(line)})`), line);
       await shot("chrome-flag");
       check("flag: no console errors", !errors.length, errors.slice(0, 3).join(" | ").slice(0, 300));
+    }
+
+    // A notice of the lead's (#1136's GC queue held): an info line of the Overview's alerts.
+    if (NOTICE) {
+      errors.length = 0;
+      await show("overview");
+      const line = `${NOTICE[0]}: ${NOTICE[1]}`;
+      await until(`document.body.innerText.includes(${JSON.stringify(line)})`, 5000);
+      check("notice: the overview's alerts say it", await js(`document.body.innerText.includes(${JSON.stringify(line)})`), line);
+      await shot("chrome-notice");
+      check("notice: no console errors", !errors.length, errors.slice(0, 3).join(" | ").slice(0, 300));
     }
 
     // The steps' time breakdowns (#844): a row under each step that ran in the footer's range, its

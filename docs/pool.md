@@ -1091,7 +1091,10 @@ thousandths:
   weighing nothing, or within the window, until it has waited 24 hours (`QUIET_AGE`); then it goes
   as an aged job. Unmeasured the way it runs now, it isn't held for a quiet NAS: it weighs the whole
   and goes beside no job weighing the whole, so its first run measures it. Running, it yields at
-  its next safe point when an aged target would fit without it.
+  its next safe point when an aged target would fit without it. Held for a quiet NAS half an hour
+  or more, and passed over in the last two minutes, a waiting line says so, by its step ("waiting
+  N min for a quiet NAS"); once aged past `QUIET_AGE`, a hold of it says nothing (it has no target
+  for the budget's waiting lines).
 - **Inside a job** no allowance is handed out: each process holds its own reads in flight on the
   NAS to a limit it finds as TCP finds its window (`store::aimd::NAS`: doubled while latency is
   near its best, halved past three times it or on a timeout, 1 to 16), so processes and Macs settle

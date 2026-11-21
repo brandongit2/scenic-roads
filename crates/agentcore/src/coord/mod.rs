@@ -1570,7 +1570,7 @@ pub struct Capacity {
     /// Its running jobs an agent of an older app started and this one took over
     /// (crate::agent::jobs::adopt), running that app's programs still: each one's job and app
     /// (task #688: terrain jobs on a release before #665's rolling fetch crawled over GSI's tiles
-    /// for hours after the update). Said in the lead's status (`old_app_notices`).
+    /// for hours after the update). Said in the lead's status (agent::notices).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old_app: Vec<OldAppJob>,
     /// What it holds of each shared cache (crate::needs::CACHES, by name; task #392), measured on
@@ -2921,16 +2921,30 @@ impl Coordinator {
     }
 
     /// The targets waiting on the NAS budget alone for longer than `NAS_WAIT_SAY_S` (passed over in
-    /// the last two minutes): (step, target, minutes), for the status's waiting lines.
+    /// the last two minutes): (step, target, minutes), for the status's waiting lines; a quiet
+    /// step's job held back for a quiet NAS that long (`quiet_since`, passed over in the last two
+    /// minutes: `quiet_waits`) with no target (task #1136: GC held so said nothing).
     pub fn nas_waits(&self) -> Vec<(String, String, u64)> {
         let s = self.shared.lock().unwrap();
         let now = s.now();
+        let say = |first: &Instant| {
+            let d = now.saturating_duration_since(*first);
+            (d >= Duration::from_secs(NAS_WAIT_SAY_S)).then_some(d.as_secs() / 60)
+        };
         let mut g = s.nas_waits.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|_, (_, last, _)| now.saturating_duration_since(*last) < Duration::from_secs(120));
-        g.iter()
-            .filter(|(_, (first, ..))| now.saturating_duration_since(*first) >= Duration::from_secs(NAS_WAIT_SAY_S))
-            .map(|((st, t), (first, ..))| (st.clone(), t.clone(), now.saturating_duration_since(*first).as_secs() / 60))
-            .collect()
+        let mut out: Vec<(String, String, u64)> =
+            g.iter().filter_map(|((st, t), (first, ..))| Some((st.clone(), t.clone(), say(first)?))).collect();
+        drop(g);
+        let quiet = s.quiet_waits.lock().unwrap_or_else(|e| e.into_inner());
+        let since = s.quiet_since.lock().unwrap_or_else(|e| e.into_inner());
+        out.extend(
+            quiet
+                .iter()
+                .filter(|(_, (last, _))| now.saturating_duration_since(*last) < Duration::from_secs(120))
+                .filter_map(|(st, _)| Some((st.clone(), String::new(), say(since.get(st)?)?))),
+        );
+        out
     }
 
     /// The lead's own Mac's capacity, measured each loop (its jobs ask nothing): the threads its
@@ -12213,8 +12227,16 @@ mod tests {
             assert!(s.nas_wants(now).is_some_and(|w| w <= 400), "its wait counted");
             assert!(s.nas_reserved(&nw, now).is_none_or(|r| r.0 != "gc"), "never holding room");
         }
+        assert!(c.nas_waits().is_empty(), "not said before NAS_WAIT_SAY_S");
         age(jobrt::budget::nas::OWN_AGE * 3);
         assert!(c.ask_own(&a, &BTreeSet::new(), 0).is_none(), "never urgent");
+        // (Held that long for a quiet NAS, the status says so, by its step, task #1136.)
+        assert_eq!(c.nas_waits(), [("gc".to_string(), String::new(), NAS_WAIT_SAY_S / 60)]);
+        // (Not passed over in the last two minutes: no longer said.)
+        age(Duration::from_secs(119));
+        assert_eq!(c.nas_waits().len(), 1, "passed over 119 s ago");
+        age(Duration::from_secs(1));
+        assert!(c.nas_waits().is_empty(), "passed over 120 s ago: no longer said");
     }
 
     /// Task #451 review: one held back `QUIET_AGE` by a pool that stays busy goes as an aged job.

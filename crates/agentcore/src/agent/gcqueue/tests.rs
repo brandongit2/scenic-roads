@@ -614,3 +614,31 @@ fn a_hand_off_held_past_the_grace_reusing_a_name_gc_freed_is_refused() {
     let redo = Entry { job: JobId { epoch: 3, n: grant("m2") }, ..reused.clone() };
     assert!(refusal(&q, &redo, later).is_none(), "the redo merges");
 }
+
+/// Task #1136: the waiting line says what holds the names queued and none due, the most first,
+/// the times in UTC; nothing queued, no line. (`T0`: 2027-01-15 08:00Z.)
+#[test]
+fn holding_words_say_each_holder() {
+    assert_eq!(holding_words(&Holding::default()), None);
+    let c = Cursor { seq: 1740, heard: T0 - 3 * 86400, at: T0 - 3 * 86400, ..Default::default() };
+    let h = Holding {
+        queued: 54_575,
+        cursors: vec![("server/m1".into(), c, 54_575)],
+        lease: 12,
+        lease_from: Some(T0 - 600),
+        grace: 300,
+        grace_ends: Some(T0 + 120),
+        ..Default::default()
+    };
+    assert_eq!(
+        holding_words(&h).unwrap(),
+        "54,575 names queued, none due: held by server/m1's cursor at seq 1740, last heard 2027-01-12 08:00Z (all of them); \
+         their hour's grace (300 of them, the first out of it at 2027-01-15 08:02Z); \
+         a live lease from 2027-01-15 07:50Z (12 of them)"
+    );
+    let unseen = Holding { queued: 1, records_unseen: true, ..Default::default() };
+    assert_eq!(
+        holding_words(&unseen).unwrap(),
+        "1 name queued, none due: held by the build's records, not yet seen since the lead started"
+    );
+}

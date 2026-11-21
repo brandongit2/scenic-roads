@@ -183,6 +183,20 @@ it stopped. So there is no run to finish: the queue's length is what's left.
   - every live lease was granted after it was freed (a job running since then may have looked it
     up by name);
   - and neither the map nor the records name it, checked again as it goes.
+
+  The queue keeps only names a chunk may take some day (`GcQueue::taking`,
+  `gc::ever_by_the_queue`): one no chunk ever takes (the rest of `sources/`, the gate's copies,
+  `state/` …) is never queued, and one queued before leaves the queue as it opens.
+
+  Names queued and none due, a notice of the lead's (`scenic status`'s "note: GC's queue — …",
+  an info line of the build page's alerts) says what holds them, each holder with the names it
+  keeps, the most first (`GcQueue::holding`, `gcqueue::holding_words`): a client's cursor (its
+  name, its `seq`, when it was last heard), a live lease (when it was granted), the hour's grace
+  (when the first is out of it), the records not yet seen, or a pass in progress whose sources no
+  chunk takes until it's complete. A notice, not a wait: it holds no Mac's work back, so it raises
+  no idle flag and leaves a plan with nothing else complete. Names due and the job held back for a
+  quiet NAS half an hour or more (`NAS_WAIT_SAY_S`), the NAS budget's waiting line says so
+  (`gc`, "waiting N min for a quiet NAS"; pool.md §7.7 says when it doesn't).
 - **By the queue:** each run first takes the due names from the lead's coordinator 200 at a time
   (`POST /gc/chunk`; `gc::CHUNK_NAMES`): the lead checks each against its holders as of then and
   marks the rest deleted in its queue, the newest lease granted then theirs, on its disk before it

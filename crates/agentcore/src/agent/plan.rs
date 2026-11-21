@@ -123,6 +123,9 @@ pub(super) struct PlanView {
     /// Whether the catalogue last planned has the low zooms made (seam::Planned::low): its batch says
     /// so (crate::agent::publish::LOW) once it's published.
     pub catalogue_low: bool,
+    /// What holds GC's queued names when none is due (`Planner::gc_work`): a notice, not a wait, as
+    /// it holds no Mac's work back.
+    pub gc_held: Option<super::Notice>,
 }
 
 /// What the plan hands **jobs** once each (the lead's pool step writes them to the NAS).
@@ -601,6 +604,8 @@ pub(super) struct Planner {
     /// Publishing as last planned (publish::PublishLine), and the key of the last line logged (logged
     /// again only when it changes).
     pub(super) publish_line: std::cell::RefCell<Option<publish::PublishLine>>,
+    /// What holds GC's queued names as the last plan found it (`gc_work`; `PlanView::gc_held`).
+    pub(super) gc_held: std::cell::RefCell<Option<super::Notice>>,
     /// The timetables' report as last read (its content name, and what the status shows).
     pub(super) timetables: std::cell::RefCell<Option<(String, inputs::inputs::gtfs::View)>>,
     pub(super) publish_logged: std::cell::RefCell<String>,
@@ -691,6 +696,7 @@ impl Planner {
             forecasting: Default::default(),
             upcoming: Default::default(),
             publish_line: Default::default(),
+            gc_held: Default::default(),
             timetables: Default::default(),
             publish_logged: Default::default(),
             catalogue_seen: Default::default(),
@@ -903,6 +909,7 @@ impl Planner {
             regions_view: self.regions_view.borrow().clone(),
             forecasting: self.forecasting.borrow().as_ref().is_some_and(|(_, h)| !h.is_finished()),
             catalogue_low: self.catalogue_low.get(),
+            gc_held: self.gc_held.borrow().clone(),
         };
         self.view.set(view);
     }
@@ -1323,6 +1330,7 @@ impl Planner {
         if let Some(d) = self.slow_plan {
             std::thread::sleep(d);
         }
+        *self.gc_held.borrow_mut() = None;
         let jobs = self.plan_unchecked(root, c, waiting);
         self.sweep_carried(root, &jobs);
         // (In a unit test, `buildstore::out::testing`, every planned command checked against its
@@ -1393,7 +1401,8 @@ impl Planner {
     /// it (one told and not gone, or a name due that a chunk takes: `gc::by_the_queue`, by the
     /// newest pass the coordinator's records name), only the lead's agent running the jobs
     /// knowing; or a sweep's pass under way or due (`gc::Sweeps`, `sweeps` its file). In words,
-    /// for the job's card.
+    /// for the job's card. Names queued and none due, a notice says what holds them (`gc_held`,
+    /// task #1136): not a wait, as it holds no Mac's work back (flags::idle, flags::nothing_words).
     pub(super) fn gc_work(&self, sweeps: &Path) -> Option<String> {
         let now = now_s();
         let here = self.inp.map.as_ref().filter(|_| self.locked && !self.o.dry_run);
@@ -1402,7 +1411,12 @@ impl Planner {
             let cursors = here.feed.cursors();
             let holders = super::gcqueue::Holders { cursors: &cursors, oldest_lease: co.lease_bounds().0, now };
             let latest = co.newest_pass();
-            let due = told + here.gc.due_by(&holders, &|n| gc::by_the_queue(n, latest.as_deref())).len();
+            let take = |n: &str| gc::by_the_queue(n, latest.as_deref());
+            let due = told + here.gc.due_by(&holders, &take).len();
+            *self.gc_held.borrow_mut() = (due == 0)
+                .then(|| super::gcqueue::holding_words(&here.gc.holding(&holders, &take)))
+                .flatten()
+                .map(|why| super::Notice { what: super::gcqueue::HELD.into(), why });
             if due > 0 {
                 return Some(format!("Removing {due} files nothing holds (GC's queue)"));
             }
@@ -3812,6 +3826,54 @@ const SAMPLE_LIMIT: Duration = Duration::from_secs(300);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task #1136: GC's queue holding its names (in their hour's grace) gives the plan a notice
+    /// saying what holds them, and no waiting line (it holds no Mac's work back); names due give
+    /// the `gc` job's words and no notice.
+    #[test]
+    fn a_held_gc_queue_is_a_notice_and_a_due_one_is_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, home) = (dir.path().join("root"), dir.path().join("home"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let o = Options {
+            the_plan: crate::agent::seam::for_tests(),
+            root: Some(store::nasfs::NasRoot::local_for_test(root)),
+            home: home.clone(),
+            bin: PathBuf::from("/app"),
+            dry_run: false,
+            once: true,
+            member: false,
+        };
+        let coord = std::sync::Arc::new(crate::coord::start_for_test(&dir.path().join("coord"), "lead", "").0);
+        let hold = bus::Snap::new(jobrt::control::HoldState::default());
+        let mut p = Planner::new(o, "lead".into(), "dev".into(), 0, Some(coord), true, hold, Default::default());
+        let here = publish::Here::default();
+        let map = store::map::Map::new(1, "t1".into(), Default::default());
+        here.gc.open(&dir.path().join("maplog"), &map).unwrap();
+        let now = now_s();
+        here.gc.records((1, 1), std::iter::empty(), now);
+        here.gc.orphans(&["work/a.0000000000000000.pack".to_string()], now).unwrap();
+        p.inp.map = Some(std::sync::Arc::new(here));
+        let sweeps = home.join("sweeps.json");
+        let what = p.gc_work(&sweeps);
+        assert!(what.as_deref().is_none_or(|w| w.starts_with("Sweeping")), "{what:?}");
+        let held = p.gc_held.borrow().clone().expect("a notice");
+        assert_eq!(held.what, crate::agent::gcqueue::HELD);
+        assert!(held.why.starts_with("1 name queued, none due: held by their hour's grace"), "{}", held.why);
+        p.publish();
+        let view = p.view.get();
+        assert_eq!(view.gc_held, Some(held));
+        assert!(view.waiting.is_empty(), "no waiting line: {:?}", view.waiting);
+        // (Freed past the grace: due, the job's words, no notice.)
+        let here = p.inp.map.clone().unwrap();
+        here.gc
+            .orphans(&["work/b.0000000000000000.pack".to_string()], now - crate::agent::gcqueue::GRACE_S - 1)
+            .unwrap();
+        let what = p.gc_work(&sweeps);
+        assert_eq!(what.as_deref(), Some("Removing 1 files nothing holds (GC's queue)"));
+        assert_eq!(*p.gc_held.borrow(), None);
+    }
 
     /// Task #1188: the jobs `plan_unchecked` makes besides the regions' work (`region_work`, what
     /// the forecast is made from) are of the steps the forecast declares it doesn't model

@@ -233,6 +233,18 @@ pub fn retired(l: &str) -> bool {
 /// (`sources/inputs/`) are `inputs_walk`'s, by the indexes that hold them, which the queue doesn't
 /// see.
 pub fn by_the_queue(n: &str, newest_pass: Option<&str>) -> bool {
+    by_the_queue_at(n, newest_pass.map(Some))
+}
+
+/// Whether a chunk ever takes content name `n` (`by_the_queue` with every pass complete): GC's
+/// queue keeps no other (store::map::gc::GcQueue::taking, task #1136: 14,656 of the gate's copies
+/// had sat queued for weeks, due never).
+pub fn ever_by_the_queue(n: &str) -> bool {
+    by_the_queue_at(n, Some(None))
+}
+
+/// `by_the_queue`'s rule, `newest_pass` Some(None) for every pass complete.
+fn by_the_queue_at(n: &str, newest_pass: Option<Option<&str>>) -> bool {
     let mut parts = n.split('/');
     let top = parts.next().unwrap_or_default();
     if !NEVER.contains(&top) || retired(n) {
@@ -240,7 +252,8 @@ pub fn by_the_queue(n: &str, newest_pass: Option<&str>) -> bool {
     }
     match (top, parts.next(), parts.next(), parts.next()) {
         ("sources", Some("osm" | "items"), Some(date), Some(_)) => {
-            inputs::osmpass::is_date(date) && newest_pass.is_some_and(|newest| date <= newest)
+            inputs::osmpass::is_date(date)
+                && newest_pass.is_some_and(|newest| newest.is_none_or(|newest| date <= newest))
         }
         _ => n.strip_prefix(RAIL_LISTS).is_some_and(|f| !f.contains('/')),
     }
@@ -2025,7 +2038,16 @@ mod tests {
             ("sources/registers/r.1111111111111111.tar", newest),
         ] {
             assert!(!by_the_queue(f, newest), "{f}");
+            // (Task #1136: a pass in progress is taken once complete, so it may be queued; the
+            // rest, never taken, is never queued.)
+            assert_eq!(
+                ever_by_the_queue(f),
+                f.starts_with("sources/osm/2026") || f.starts_with("sources/items/"),
+                "{f}"
+            );
         }
+        assert!(!ever_by_the_queue("sources/inputs/u/a.1111111111111111.jsonl"));
+        assert!(ever_by_the_queue("work/terrain-lakes/6-1-1.1111111111111111.bin"));
         // In a run: what's freed goes but a zip, a pass begun and a name the records hold again.
         let (d, q_dir, home) =
             (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

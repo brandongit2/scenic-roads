@@ -186,7 +186,7 @@ impl Mac {
             let maplog = w.macs[k].dir.join("maplog");
             std::fs::create_dir_all(&maplog)?;
             let (gen, seq) = (w.macs[k].gen, w.macs[k].map_seq);
-            let q = Arc::new(store::map::gc::GcQueue::default());
+            let q = Arc::new(store::map::gc::GcQueue::taking(crate::agent::gc::ever_by_the_queue));
             q.open(&maplog, &map_of(seq, &w.maps.get(&(k, gen, seq)).cloned().unwrap_or_default()))?;
             c.set_maplog(w.macs[k].feed.clone(), q.clone());
             gc = Some(q);

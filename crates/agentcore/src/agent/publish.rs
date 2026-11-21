@@ -287,7 +287,11 @@ pub struct Here {
 
 impl Default for Here {
     fn default() -> Here {
-        Here { feed: Default::default(), gc: Default::default(), head: super::bus::Snap::new(None) }
+        Here {
+            feed: Default::default(),
+            gc: std::sync::Arc::new(store::map::gc::GcQueue::taking(super::gc::ever_by_the_queue)),
+            head: super::bus::Snap::new(None),
+        }
     }
 }
 

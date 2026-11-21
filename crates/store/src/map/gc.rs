@@ -116,6 +116,28 @@ pub struct Holders<'a> {
     pub now: u64,
 }
 
+/// What holds the queued names that aren't due (`GcQueue::holding`): how many, and how many each
+/// holder keeps (a name under every holder keeping it).
+#[derive(Debug, Default, PartialEq)]
+pub struct Holding {
+    /// The names queued and not due.
+    pub queued: usize,
+    /// The lead hasn't seen the records since it started: no name is due until it has.
+    pub records_unseen: bool,
+    /// Those freed under `GRACE_S` ago, and when the first of them is out of it.
+    pub grace: usize,
+    pub grace_ends: Option<u64>,
+    /// The clients' cursors heard within `CURSOR_TTL_S` behind them: each name, its cursor and the
+    /// names it holds, by name (agentcore::agent::gcqueue::holding_words says the most first).
+    pub cursors: Vec<(String, Cursor, usize)>,
+    /// Those freed since the oldest live lease was granted, and when that was
+    /// (`Holders::oldest_lease`).
+    pub lease: usize,
+    pub lease_from: Option<u64>,
+    /// Those no chunk takes yet (the `take` asked: a pass in progress's sources).
+    pub not_taken: usize,
+}
+
 /// Why the merge refuses a hand-off (`GcQueue::bringing`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -156,6 +178,8 @@ struct Inner {
     /// Names a hand-off being merged brings, and when: held until the records after it are seen
     /// (then queued again from that time unless they name them).
     brought: HashMap<String, u64>,
+    /// The names a chunk may ever take (`GcQueue::taking`; None: every name): no other is queued.
+    takes: Option<fn(&str) -> bool>,
     /// Lines not yet written.
     out: Vec<u8>,
 }
@@ -165,6 +189,15 @@ struct Inner {
 #[derive(Default)]
 pub struct GcQueue {
     inner: Mutex<Inner>,
+}
+
+impl GcQueue {
+    /// A queue that keeps only the names `takes` says a chunk may ever take (pipeline's
+    /// agentcore::agent::gc::ever_by_the_queue): another is never queued, and one queued already
+    /// leaves the queue as it opens (task #1136: never due, it held the queue for good).
+    pub fn taking(takes: fn(&str) -> bool) -> GcQueue {
+        GcQueue { inner: Mutex::new(Inner { takes: Some(takes), ..Default::default() }) }
+    }
 }
 
 impl std::fmt::Debug for GcQueue {
@@ -197,8 +230,13 @@ impl Inner {
         }
     }
 
+    /// Whether a chunk may ever take `n` (`takes`).
+    fn taken_ever(&self, n: &str) -> bool {
+        self.takes.is_none_or(|t| t(n))
+    }
+
     fn queue(&mut self, n: &str, seq: u64, at: u64) {
-        if self.held(n) || self.queued.contains_key(n) || self.removing.contains(n) {
+        if !self.taken_ever(n) || self.held(n) || self.queued.contains_key(n) || self.removing.contains(n) {
             return;
         }
         self.queued.insert(n.to_string(), Queued { seq, at });
@@ -470,8 +508,9 @@ impl GcQueue {
         for (n, q) in before {
             g.queue(&n, q.seq, q.at);
         }
-        // (A name the map or the records name now leaves the queue: taken while the lead was down.)
-        let held: Vec<String> = g.queued.keys().filter(|n| g.held(n)).cloned().collect();
+        // (A name the map or the records name now leaves the queue: taken while the lead was down;
+        // so does one no chunk ever takes, queued before the queue kept them out.)
+        let held: Vec<String> = g.queued.keys().filter(|n| g.held(n) || !g.taken_ever(n)).cloned().collect();
         for n in held {
             g.take(&n);
         }
@@ -548,6 +587,43 @@ impl GcQueue {
     /// in pipeline), sorted.
     pub fn due_by(&self, h: &Holders, take: &dyn Fn(&str) -> bool) -> Vec<String> {
         self.lock().due_by(h, take)
+    }
+
+    /// What holds the queued names that aren't due (`due_by`'s rules, by `take`; not those being
+    /// removed), for the status (task #1136: a laptop's map server's cursor held GC for days and
+    /// nothing said so). A name counts under each holder keeping it.
+    pub fn holding(&self, h: &Holders, take: &dyn Fn(&str) -> bool) -> Holding {
+        let g = self.lock();
+        let floor = Inner::floor(h);
+        let live: Vec<(&String, &Cursor)> =
+            h.cursors.iter().filter(|(_, c)| h.now.saturating_sub(c.heard) < CURSOR_TTL_S).collect();
+        let mut out = Holding { records_unseen: g.records.is_none(), ..Default::default() };
+        let mut by_cursor: BTreeMap<&String, usize> = BTreeMap::new();
+        // (No name queued is held: queueing refuses one, and one the map, the records or a
+        // hand-off names comes off the queue.)
+        for (n, q) in g.queued.iter().filter(|(n, _)| !g.removing.contains(*n)) {
+            if !out.records_unseen && Inner::outlasted(q, floor, h) && take(n) {
+                continue;
+            }
+            out.queued += 1;
+            if h.now.saturating_sub(q.at) < GRACE_S {
+                out.grace += 1;
+                let ends = q.at + GRACE_S;
+                out.grace_ends = Some(out.grace_ends.map_or(ends, |e| e.min(ends)));
+            }
+            for (name, _) in live.iter().filter(|(_, c)| c.seq < q.seq) {
+                *by_cursor.entry(name).or_default() += 1;
+            }
+            if h.oldest_lease.is_some_and(|t| t <= q.at) {
+                out.lease += 1;
+            }
+            if !take(n) {
+                out.not_taken += 1;
+            }
+        }
+        out.lease_from = h.oldest_lease.filter(|_| out.lease > 0);
+        out.cursors = by_cursor.into_iter().map(|(n, k)| (n.clone(), h.cursors[n].clone(), k)).collect();
+        out
     }
 
     /// The `gc` job's next chunk, up to `max` names: first those of a chunk told and not
@@ -797,6 +873,81 @@ mod tests {
         assert_eq!(b.removing.iter().cloned().collect::<Vec<_>>(), [names[1].clone(), names[4].clone()]);
         assert!(b.retold.contains(&names[1]) && !b.retold.contains(&names[4]));
         assert!(b.deleted.contains_key(&names[2]) && b.queued.contains_key(&names[2]), "kept, still queued");
+    }
+
+    /// What holds the names queued and not due (task #1136): each holder with the names it keeps,
+    /// a cursor unheard `CURSOR_TTL_S` none, the due names counted under nothing; nothing held,
+    /// nothing said.
+    #[test]
+    fn holding_says_what_keeps_each_name() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Map::new(5, "t5".into(), Default::default());
+        let q = GcQueue::default();
+        q.open(d.path(), &m).unwrap();
+        let none = BTreeMap::new();
+        let names: Vec<String> = ["a", "b", "c"].map(|n| format!("{n}.0000000000000000.pack")).to_vec();
+        q.records((1, 1), std::iter::empty(), 100);
+        // (Queued at the map's seq 5: a and b freed at 100, c at 5000.)
+        q.orphans(&names[..2], 100).unwrap();
+        q.orphans(&names[2..], 5000).unwrap();
+        let now = 100 + CURSOR_TTL_S;
+        let cursor = |seq, heard| Cursor { seq, heard, at: heard, ..Default::default() };
+        // (m1 one behind the names' seq holds them; m6 at it holds none; m4's, behind, lapsed.)
+        let cursors: BTreeMap<String, Cursor> = [
+            ("server/m1".into(), cursor(4, now - 60)),
+            ("server/m6".into(), cursor(5, now - 60)),
+            ("mirror/m4".into(), cursor(0, now - CURSOR_TTL_S)),
+        ]
+        .into();
+        // (The oldest live lease granted as c was freed: c held, a and b not.)
+        let h = Holders { cursors: &cursors, oldest_lease: Some(5000), now };
+        let held = q.holding(&h, &|n| !n.starts_with('b'));
+        assert_eq!(held.queued, 3);
+        assert!(!held.records_unseen);
+        assert_eq!(
+            held.cursors,
+            vec![("server/m1".to_string(), cursors["server/m1"].clone(), 3)],
+            "m6 at their seq holds none, the mirror's lapsed"
+        );
+        assert_eq!((held.lease, held.lease_from), (1, Some(5000)), "c freed as the lease was granted");
+        assert_eq!((held.grace, held.not_taken), (0, 1));
+        // (The cursor gone and the lease ended: a and c due, not counted; b, which no chunk takes, alone.)
+        let h = Holders { cursors: &none, oldest_lease: None, now: 5000 + GRACE_S - 1 };
+        let held = q.holding(&h, &|n| !n.starts_with('b'));
+        assert_eq!((held.queued, held.grace, held.grace_ends, held.not_taken), (2, 1, Some(5000 + GRACE_S), 1));
+        assert!(held.cursors.is_empty() && held.lease == 0 && held.lease_from.is_none());
+        let h = Holders { cursors: &none, oldest_lease: None, now: 5000 + GRACE_S };
+        assert_eq!(q.holding(&h, &|_| true), Holding::default(), "every name due");
+    }
+
+    /// Task #1136: a queue `taking` only some names never queues another (a batch's, a records
+    /// save's, an orphan), and one queued before (a file of a queue that kept every name) leaves
+    /// it as it opens, said so in its file.
+    #[test]
+    fn a_name_no_chunk_ever_takes_is_never_queued() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Map::new(1, "t1".into(), Default::default());
+        let (kept, never) =
+            ("work/a.0000000000000000.pack".to_string(), "sources/inputs/b.0000000000000000.zip".to_string());
+        let every = GcQueue::default();
+        every.open(d.path(), &m).unwrap();
+        every.records((1, 1), std::iter::empty(), 100);
+        every.orphans(&[kept.clone(), never.clone()], 100).unwrap();
+        assert_eq!(every.len(), 2);
+        let takes: fn(&str) -> bool = |n| !n.starts_with("sources/");
+        let q = GcQueue::taking(takes);
+        q.open(d.path(), &m).unwrap();
+        assert!(q.queued(&kept).is_some() && q.queued(&never).is_none(), "dropped as it opened");
+        let back = GcQueue::taking(takes);
+        back.open(d.path(), &m).unwrap();
+        assert_eq!(back.len(), 1, "its file says it went");
+        q.records((1, 1), std::iter::empty(), 100);
+        q.orphans(std::slice::from_ref(&never), 200).unwrap();
+        q.records((1, 2), [never.clone()].iter(), 200);
+        q.records((1, 3), std::iter::empty(), 300);
+        let freed = Batch { seq: 2, freed: vec![never.clone()], ..Default::default() };
+        q.batch(&freed, 400);
+        assert!(q.queued(&never).is_none() && q.len() == 1, "never queued");
     }
 
     /// A deletion is kept while a lease up to its own may still be handed off: not known while a
