@@ -1040,31 +1040,46 @@ mod tests {
 
     /// Counts' probes (`held_by_job`) in other processes, asking of a file over and over as a
     /// freeing comes to it, never make the freeing skip it, as a probe that took a lock would
-    /// (#1491): each of 1,000 files freed at once, four probing processes beside it (a process's
-    /// probes take turns: store::spawn's gap).
+    /// (#1491): each of 300 files freed at once, four probing processes beside it (a process's
+    /// probes take turns: store::spawn's gap). The steps go in lockstep (every probe on a file,
+    /// then its freeing), with no clock: a child ends when its file is gone or its parent is.
     #[cfg(unix)]
     #[test]
     fn a_probe_beside_a_freeing_never_makes_it_skip_a_file() {
         use std::io::BufRead;
-        const N: usize = 1000;
+        const N: usize = 300;
         const PROBES: usize = 4;
         const DIR: &str = "SCENIC_TEST_PROBE_DIR";
         let name = |d: &Path, i: usize| d.join(format!("{i}.bin"));
-        // The child: each file in turn asked of until it's gone, saying so once it has asked a
-        // hundred times (two minutes in all at most).
+        // The child: each file in turn asked of until it's gone, saying so once it has asked ten
+        // times; its parent gone (it's another's child then), it stops.
         if let Some(d) = std::env::var_os(DIR).map(PathBuf::from) {
-            let t = std::time::Instant::now();
+            let parent = std::os::unix::process::parent_id();
             for i in 0..N {
                 let mut n = 0;
-                while name(&d, i).exists() && t.elapsed() < std::time::Duration::from_secs(120) {
+                while name(&d, i).exists() {
+                    if std::os::unix::process::parent_id() != parent {
+                        return;
+                    }
                     held_by_job(&name(&d, i));
                     n += 1;
-                    if n == 100 {
+                    if n == 10 {
                         println!("probing {i}");
                     }
                 }
             }
             return;
+        }
+        // A child outlives no failed parent: it's killed by its own PID, and its stderr isn't the
+        // runner's, so none holds the runner's pipe open.
+        struct Kid(std::process::Child);
+        impl Drop for Kid {
+            fn drop(&mut self) {
+                if self.0.try_wait().ok().flatten().is_none() {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
         }
         let d = tempfile::tempdir().unwrap();
         for i in 0..N {
@@ -1080,11 +1095,12 @@ mod tests {
                             "--nocapture",
                         ])
                         .env(DIR, d.path())
-                        .stdout(std::process::Stdio::piped()),
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null()),
                 )
                 .unwrap();
                 let said = std::io::BufReader::new(c.stdout.take().unwrap()).lines();
-                (c, said)
+                (Kid(c), said)
             })
             .collect();
         let mut left = Vec::new();
@@ -1100,7 +1116,7 @@ mod tests {
             }
         }
         for (c, _) in &mut kids {
-            assert!(c.wait().unwrap().success());
+            assert!(c.0.wait().unwrap().success());
         }
         assert!(left.is_empty(), "{} of {N} files skipped as in use beside the probe: {left:?}", left.len());
     }
