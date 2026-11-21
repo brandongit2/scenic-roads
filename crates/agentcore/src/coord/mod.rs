@@ -5435,8 +5435,8 @@ fn route(
                 s.answered(&a.worker, answer);
             } else {
                 // (In plan order, as the lead's own (task #909: no step ranked by hand; the plan
-                // lists readers first, steps::readers_first); the lead's own planned jobs never:
-                // crate::agent::every::grants. Placement on, the scheduler tries the long poles'
+                // lists readers first, steps::readers_first); the lead's own planned jobs never but
+                // a portable step's: crate::agent::every::grants. Placement on, the scheduler tries the long poles'
                 // steps first: `sched::Sched::pack`.)
                 let offers: Vec<Offer> = s.offers.iter().filter(|o| a.can.contains(&o.step)).cloned().collect();
                 // (As many jobs as the ask wants that fit its room together.)
