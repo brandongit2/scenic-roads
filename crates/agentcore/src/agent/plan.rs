@@ -2625,21 +2625,38 @@ impl Planner {
         };
         let drops: Vec<forecast::Job> =
             drops.iter().map(|(step, t)| (step.clone(), t.clone(), drop_cost(step, t))).collect();
-        // The lead's own steps: what a target took here lately (measured), else a first guess.
+        // The lead's own steps: what a target took here lately (measured), else its step's runs'
+        // mean (the history's, `forecast::ended`: any slot's or member's), else a first guess.
         // (A PER_WORK step's, its costs' weighed time, as its jobs' times here mix in those that
         // found nothing to do.)
-        // (Each target's time is what is left of its stopped run, `partial`; the rest at its step's
-        // figure: a step with a stopped target left of its jobs is a job of the others' time and
-        // that, `n` targets counting at least one.)
+        // (Each target's time is what is left of its stopped run, `partial`, else its own last run
+        // (the history's); the rest at its step's figure: `n` targets counting at least one, its
+        // basis the least measured of theirs.)
+        let ran = forecast::ended(self.o.the_plan, &events, &|secs, worker| {
+            at_lead(&crate::coord::Cost {
+                secs: secs.round() as u64,
+                worker: worker.map(str::to_string),
+                ..Default::default()
+            })
+        });
         let mine = |step: &str, targets: &[String], n: usize| -> Cost {
             let (each, fill) = match sums.get(step).filter(|s| s.1 > 0.0 && is_per_work(step)) {
                 Some(s) => (s.0 / s.1, Basis::Sibling),
-                None => self.step_secs_here(step).map_or((first_secs(step), Basis::Guess), |t| (t, Basis::Here)),
+                None => match (self.step_secs_here(step), ran.mean.get(step)) {
+                    (Some(t), _) => (t, Basis::Here),
+                    (None, Some(&m)) => (m, Basis::Sibling),
+                    (None, None) => (first_secs(step), Basis::Guess),
+                },
             };
-            let stopped: Vec<f64> = targets.iter().filter_map(|t| partial(step, t)).collect();
-            let others = n.max(1).saturating_sub(stopped.len());
-            let basis = if others == 0 { Basis::Partial } else { fill };
-            Cost { secs: stopped.iter().sum::<f64>() + each * others as f64, basis, peak_mb: 0 }
+            let each_of = |t: &String| match (partial(step, t), ran.last.get(&(step.to_string(), t.clone()))) {
+                (Some(p), _) => (p, Basis::Partial),
+                (None, Some(&o)) => (o, Basis::Own),
+                (None, None) => (each, fill),
+            };
+            let named: Vec<(f64, Basis)> = targets.iter().map(each_of).collect();
+            let unnamed = n.max(1).saturating_sub(named.len());
+            let basis = named.iter().map(|c| c.1).chain((unnamed > 0).then_some(fill)).max().unwrap_or(fill);
+            Cost { secs: named.iter().map(|c| c.0).sum::<f64>() + each * unnamed as f64, basis, peak_mb: 0 }
         };
         let step_of = |id: &str| id.split(' ').next().unwrap_or("").to_string();
         // (Each job before the regions' is a step of its own; one running now is its slot's

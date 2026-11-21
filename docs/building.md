@@ -340,7 +340,11 @@ from the first (`edit_held`).
   own run of the way its step runs now at the two Macs' speeds, else its step's needs model for its
   size: docs/pool.md §7.7, as the coordinator sizes it), else its step's mean over the targets measured
   (a shared step's), else what the lead's own jobs of the step took lately, else a first guess
-  (`first_secs`); a job of several targets sums its targets', those not stopped at the step's figure.
+  (`first_secs`). A step the lead runs (its chains', `mine`), whose runs note no cost line, takes
+  its target's own last run that ended well the way the step runs now, in any slot or on any member
+  (the history's "end" and "done", `forecast::ended`, task #1514), else what its first slot's jobs
+  of the step took lately, else the step's mean over its targets' last such runs, else the first
+  guess. A job of several targets sums its targets', those not stopped at the step's figure.
   That is the cost table, at the lead's pace. A job the run grants takes, target by target, its needs
   over the Mac's supply then (task #1413, `forecast::needs_secs`: its own run at the two Macs' speeds,
   else its step's model's work at the Mac's speed over the threads granted, plus the rest of its time,

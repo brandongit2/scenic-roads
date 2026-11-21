@@ -21336,6 +21336,67 @@ mod membership_tests {
         assert_eq!((job.2.secs, job.2.basis), (5000.0, Basis::Partial));
     }
 
+    /// Task #1514: a target of a step the lead's chains run with no run of its own is costed by its
+    /// step's runs that ended well, the way it runs now, in any slot (the history's), not the first
+    /// guess's 300 s: available-buildings' first run on 19 Nov took 2,320 s, after its step's
+    /// bathymetry took 2,554 s on the lead's seventh slot. A target with a run of its own is costed
+    /// by it; a failed run, or one of an older way, is no measure.
+    #[test]
+    fn a_chain_jobs_target_with_no_run_is_costed_by_its_steps_runs() {
+        use crate::agent::forecast::Basis;
+        let d = tempfile::tempdir().unwrap();
+        let r = nas(d.path());
+        let mut a = agent_dry(&store::nasfs::NasRoot::local_for_test(&r), &d.path().join("home"));
+        let co = crate::coord::start_for_test(&d.path().join("coord"), "m4", "").0;
+        let plan = crate::agent::seam::for_tests();
+        let v = plan.cost_version("available");
+        let ended = |t: &str, secs: f64, ok: bool, v: u32| crate::coord::history::Event {
+            worker: Some("m4 #7".into()),
+            step: Some("available".into()),
+            targets: vec![t.into()],
+            secs: Some(secs),
+            ok: Some(ok),
+            v: Some(v),
+            ..crate::coord::history::Event::new("end")
+        };
+        co.note(ended("available-terrain", 9000.0, true, v.wrapping_add(1)));
+        co.note(ended("available-bathymetry", 9000.0, false, v));
+        a.coord = Some(std::sync::Arc::new(co));
+        let chain = |targets: &[&str]| {
+            let w = jobs::Work {
+                step: "available".into(),
+                targets: targets.iter().map(|t| (t.to_string(), "k".into())).collect(),
+            };
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new(), vec![w]]
+        };
+        let cost_of = |a: &mut Agent, targets: &[&str]| {
+            let rec = a.planner().forecast_record(
+                &[],
+                &[],
+                &[],
+                &[],
+                chain(targets),
+                &[],
+                None,
+                &Default::default(),
+                &|_, _| 0,
+            );
+            rec.input.chains.iter().find(|j| j.0 == "available").expect("the chain's job").2
+        };
+        // (Nothing of its step's measured: an older way's run and a failed one aren't.)
+        let c = cost_of(&mut a, &["available-buildings"]);
+        assert_eq!((c.secs, c.basis), (first_secs("available"), Basis::Guess));
+        a.coord.as_ref().unwrap().note(ended("available-bathymetry", 2554.0, true, v));
+        let c = cost_of(&mut a, &["available-buildings"]);
+        assert_eq!((c.secs, c.basis), (2554.0, Basis::Sibling));
+        // (Its own run, its own; the step's mean over its targets' last runs for the other.)
+        a.coord.as_ref().unwrap().note(ended("available-terrain", 446.0, true, v));
+        let c = cost_of(&mut a, &["available-terrain", "available-buildings"]);
+        assert_eq!((c.secs, c.basis), (446.0 + (2554.0 + 446.0) / 2.0, Basis::Sibling));
+        let c = cost_of(&mut a, &["available-terrain"]);
+        assert_eq!((c.secs, c.basis), (446.0, Basis::Own));
+    }
+
     /// Task #1393: a held catalogue is the forecast's `catalog-held`, as its job is granted, never
     /// `catalog`.
     #[test]

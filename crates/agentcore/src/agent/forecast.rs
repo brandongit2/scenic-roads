@@ -133,7 +133,8 @@ pub enum Basis {
     /// What is left of a run that stopped short (a pause, a lapse, a restart: its progress's done,
     /// total and time, `partials`), at that run's own pace.
     Partial,
-    /// The target's own finished run, the way its step runs now (crate::needs::Book::own).
+    /// The target's own finished run, the way its step runs now (crate::needs::Book::own; a step
+    /// the lead runs, whose runs note no cost line: the history's, `ended`).
     Own,
     /// What a target of its step took in the lead's own jobs lately (`Memory::step_secs`): measured
     /// of the step itself where the lead alone runs it.
@@ -601,6 +602,48 @@ pub fn step_sums(
         (e.0, e.1) = (e.0 + at(c, step) * w, e.1 + w);
     }
     sums
+}
+
+/// What the history says the targets of the steps whose runs note no cost line took (the lead's
+/// own steps, run in its slots or by members: `available`'s themes, the chains'), at the lead's
+/// pace (`at`: a time and its worker, `at_lead`), each run of the way its step runs now
+/// (`Event::v`) that ended well (an ok "end" or "done" naming its targets, a job of several
+/// targets shared among them alike): each target's last (`last`, by (step, target)), and its
+/// step's mean over its targets' (`mean`). Task #1514: available-buildings' first run counted as
+/// the first guess's 300 s and took 2,320 s, its step's other theme having taken 2,554 s.
+#[derive(Debug, Default, PartialEq)]
+pub struct Ended {
+    pub last: BTreeMap<(String, String), f64>,
+    pub mean: BTreeMap<String, f64>,
+}
+
+/// `Ended` of `events`, oldest first.
+pub fn ended(
+    the_plan: &dyn crate::agent::seam::Plan,
+    events: &[crate::coord::history::Event],
+    at: &dyn Fn(f64, Option<&str>) -> f64,
+) -> Ended {
+    let mut last: BTreeMap<(String, String), f64> = BTreeMap::new();
+    for e in events {
+        let (Some(step), Some(secs)) = (e.step.as_deref(), e.secs) else { continue };
+        if !matches!(e.kind.as_str(), "end" | "done")
+            || e.ok != Some(true)
+            || e.targets.is_empty()
+            || e.v != Some(the_plan.cost_version(step))
+        {
+            continue;
+        }
+        let each = at(secs, e.worker.as_deref()) / e.targets.len() as f64;
+        for t in &e.targets {
+            last.insert((step.to_string(), t.clone()), each);
+        }
+    }
+    let mut sums: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for ((step, _), s) in &last {
+        let e = sums.entry(step.clone()).or_default();
+        (e.0, e.1) = (e.0 + s, e.1 + 1.0);
+    }
+    Ended { last, mean: sums.into_iter().map(|(step, (s, n))| (step, s / n)).collect() }
 }
 
 /// The time left of each target whose run stopped short (`Event::progress`), at the lead's pace,
