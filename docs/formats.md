@@ -1648,7 +1648,7 @@ the id with the clicked point. A reader takes version 8 only.
     leases held by its word while heard, `agentcore::coord::held`); `beat/<member>` (its last heartbeat and when heard,
     `kept::Beat`); `inbox/<member>` (its mail not yet read); `hold/<member>` and `settings` (the
     owner's asks, `agentcore::coord::asks`); `handoff/<key>` (a hand-off taken, until a saved
-    snapshot names it); `progress/<member>`, `answers-lease` and `budget-hold`
+    snapshot names it); `progress/<member>`, `<name>-lease` (the NAS writers' leases: `answers-lease`, `todo-<unit>-lease`) and `budget-hold`
     (`agentcore::coord::budgets`): docs/coordination.md §3.1). Read once, into a store not made yet (an agent before the store's), and
     no longer written: `leases.json` (`{next, leases: [{id, worker, work, progress}]}`); `costs.json` (`{<cost key>: {peak_mb,
     secs, worker, v, sizes}}`, `sizes` as in `costs.jsonl`, absent before task #235; keys: a z6 tile, `"<step> <target>"`, or `"<kind> <tile>"` for tasks: `tail 6/x/y`,
@@ -1744,8 +1744,9 @@ the id with the clicked point. A reader takes version 8 only.
     scratch}}}` (a resumable job's progress there, offered to it alone for 24 h), on the member's
     disk (`progress.json` in its agent's folder) and carried in its beats, the lead keeping
     `progress/<member>` (`{progress, released: [[job, since], …]}`) in its store.
-  - The Wikimedia budget and the answers' lease are the lead's (`POST /pool/budget/take`,
-    `/pool/lease/answers`; the lease as `answers-lease` in its store), nothing on the NAS.
+  - The Wikimedia budget and the NAS writers' leases (the answers', each to-do folder's) are the
+    lead's (`POST /pool/budget/take`, `/pool/lease/<name>`; a lease as `<name>-lease` in its
+    store), nothing on the NAS.
   - The members' mail to the lead goes by HTTP (`POST /pool/mail {from, to, msgs}`): each
     sender's last 64 messages, `[[n, msg], …]`, `msg` one of `{"Cancel": …}`, `{"Retry": …}`; the
     lead sends none.

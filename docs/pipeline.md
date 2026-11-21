@@ -137,8 +137,8 @@ paths (`terrain-mid`, `slope-mid`) and a mid's `step` field keep the old names. 
 | `publish` | `catalog` | publish | the world | lead |
 | | `catalog-held` | publish | the world | lead |
 | `upkeep` | `inputs` | keep | an input | lead |
-| | `names-todo` | keep | the world | lead |
-| | `timetables-todo` | keep | the world | lead |
+| | `names-todo` | keep | the world | ⇄ |
+| | `timetables-todo` | keep | the world | ⇄ |
 | | `gc` | keep | the world | lead |
 | | `redo` | keep | the world | lead |
 | | `backup` | keep | the world | lead |

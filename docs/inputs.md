@@ -1607,7 +1607,7 @@ timetables' first accepted version").
 
 #### 6.7.3 The to-do list and the report
 
-Code: crate::timetables; the lead-only `timetables-todo` job. Both depend on OSM: neither is a
+Code: crate::timetables; the `timetables-todo` job (any Mac's by fit: docs/pool.md §7.10). Both depend on OSM: neither is a
 finding, and nothing waits on them.
 
 - **The to-do:** `inputs/timetables/gtfs/todo/lines.jsonl`, rewritten after each rail and ferries
@@ -1626,8 +1626,8 @@ finding, and nothing waits on them.
 
 `rail` hands off `work/rail/lines` (the rail counter's routes, railfreq's misses, the service
 relations); `ferries` hands off `work/ferries/lines`. `timetables-todo` (keyed on both, its version
-and the coverage as its run asked it: the ferry lines' ends, docs/steps.md §12) merges them, writes the to-do into `todo/` outside the records (as `names-todo`
-does), and hands off the report, which the lead reads for its status (`Status::timetables`).
+and the coverage as its run asked it: the ferry lines' ends, docs/steps.md §12) merges them, writes the to-do into `todo/` outside the records under its folder's lease (as `names-todo`
+does: `inputs::inputs::Todo`), and hands off the report, which the lead reads for its status (`Status::timetables`).
 Planned: matching rail routes to lines by their tracks (today a route with one matched pair isn't
 reported).
 

@@ -453,7 +453,8 @@ https://map.brandontsang.net, docs/macs.md, Devices; task #874).
   its jobs handed over to the next process.
 - **What's offered** (crate::agent::every): every step to every member except the lead's own
   (`LEAD_ONLY`: map updates, prune, `bld-fetch`, `planet-fetch`, the OSM pass, GC, backup, input checks, …), the steps
-  that keep the pass's answers, and the worldwide steps. The steps table (`agent::steps`, docs/pool.md
+  that keep the pass's answers, and the worldwide steps; `names-todo`'s and `timetables-todo`'s
+  own jobs go by fit to any Mac (`every::PORTABLE`, docs/pool.md §7.10). The steps table (`agent::steps`, docs/pool.md
   §7.2) ranks the shared steps (`agent::steps::SHARED`): terrain's and slope's z6 tiles, tree cover's
   z6 tiles, roads (`unit`), the landmarks' candidates and peaks, bldprep and bldtiles. The status marks a step
   any member may take with ⇄ (`agent::steps::place`).

@@ -66,7 +66,7 @@ on one disk.
 | Holds (another Mac's pause) | `POST /pool/hold`; the held member's in its beat's answer (`hold`) | `hold/<member>`, the later `at` winning | none |
 | Pool settings | `POST /pool/settings`; their generation in each beat's answer (`settings_gen`) | `settings`, each with `by` and `at` | none |
 | Resume progress released | `POST /pool/progress/release`, carried back in the beat's answer | `progress/<member>` | none |
-| The Wikimedia budget, the answers' lease | `POST /pool/budget/take`, `/pool/budget/hold`, `/pool/lease/answers` from each agent's proxy | windows and tokens given in memory; `budget-hold`, `answers-lease` | none |
+| The Wikimedia budget, the NAS writers' leases | `POST /pool/budget/take`, `/pool/budget/hold`, `/pool/lease/<name>` from each agent's proxy | windows and tokens given in memory; `budget-hold`, `<name>-lease` | none |
 | The build page's view | `POST /pool/view` | in memory: the coordinator's view, its agent's status (its `status.json`, which other Macs' `scenic status`, `scenic pool status` and map servers ask it for: `coordwire::lead::status`); its agent's forecast (the status's own) and the regions held for its page in process alone (`Coordinator::page`, shared, never copied) | none |
 | The records' brief | `GET /pool/brief` (`ETag` its (epoch, seq)) | the last save's, gzipped, in memory | `state/build/brief.json`, written each save for the map server and the CLI |
 | The records | — | `agent/pool/records.json`, the lead's disk copy | `state/build/records.json`, written whole each save (pool.md §6.2) |
@@ -160,7 +160,7 @@ rule):
 | `POST /pool/hold`, `/pool/settings` | any Mac's agent, for the owner's CLI, menu and page | the new state (the settings: a post naming none reads them) |
 | `POST /pool/release` | `scenic pool release <member>` | the leases released |
 | `POST /pool/progress/release` | `scenic pool release <member> <job>` | what it released, or 400 when it keeps none of that member's |
-| `POST /pool/budget/take`, `/pool/budget/hold`, `/pool/lease/answers` | an agent's proxy, for its jobs (the lead's own in process) | a token or a wait / the hold's end / the lease's word |
+| `POST /pool/budget/take`, `/pool/budget/hold`, `/pool/lease/<name>` | an agent's proxy, for its jobs (the lead's own in process) | a token or a wait / the hold's end / the lease's word |
 | `POST /pool/view` | the lead's page view (in process), and by HTTP | the view, its agent's status only when its time differs from the ask's |
 | `GET /pool/brief` | a member's agent: its pool's view, a job as it starts, `--expect-same` | the brief from memory, gzipped; 304 to `If-None-Match` naming its tag; 503 while it has none |
 | `/work/*`, `/task/*`, `/gc/*` | jobs, tasks, map servers and GC | coordinator.md, docs/storage.md (GC) |
@@ -323,7 +323,7 @@ Mac didn't say the new piece's word in its beat, and was deleted by the rule for
 | 4 | the build page's view by HTTP (`/pool/view`) | `the_page_shows_the_lead_s_view_while_the_history_waits`, `a_page_asking_with_the_lead_down_gets_the_last_view_with_its_age` |
 | 5 | mail, holds and settings by HTTP (`crate::coord::asks`, `coord::inbox`) | `a_remote_pause_reaches_the_member_in_one_beat`, `settings_survive_a_lead_restart`, `an_ask_while_the_lead_is_down_is_sent_when_it_returns`, `a_post_answered_survives_the_leads_crash` |
 | 6 | hand-offs by HTTP (`crate::coord::handoffs`), acknowledged once a saved snapshot names them | `a_hand_off_posted_twice_merges_once`, `a_lead_killed_after_taking_before_saving_loses_nothing`, `hand_offs_merge_with_the_nas_slow`, `a_hand_off_is_in_the_store_until_merged_and_answered_so` |
-| 7 | the Wikimedia budget and the answers' lease from the lead, resume progress in the beat (`crate::coord::budgets`) | `the_wiki_budget_holds_across_three_macs`, `the_answers_lease_is_one_holders`, `the_budget_waits_for_the_lead_while_it_is_down` |
+| 7 | the Wikimedia budget and the NAS writers' leases from the lead, resume progress in the beat (`crate::coord::budgets`) | `the_wiki_budget_holds_across_three_macs`, `a_writers_lease_is_one_holders`, `a_todo_folder_has_one_writer_at_a_time`, `a_restarted_lead_keeps_a_todo_folders_lease`, `the_budget_waits_for_the_lead_while_it_is_down` |
 | 8a | a member learns its lead from the beat's answer, not the NAS | `a_member_learns_its_lead_from_its_answer_with_no_nas_call`, `a_member_takes_its_lead_from_a_fresh_answer_alone` |
 | 8b | the lead's records on its own disk, then one path on the NAS | `a_lead_whose_take_up_s_nas_save_fails_leads_on`, `a_late_save_over_the_one_path_is_saved_over` |
 | 8c | no terms: the lead leads its store's epoch (§4.3); `publish.sh --rollback` refuses to go back past it (`tools/app/rollback-floor`: its floor, task #1175's last change, comes after this step) | `a_reader_reads_the_one_path_alone`, `a_save_writes_the_one_path_and_its_brief_alone`, `a_restarted_lead_takes_up_from_its_own_disk_in_a_new_epoch`, `a_lead_moved_by_hand_leads_from_its_copied_folders` |
