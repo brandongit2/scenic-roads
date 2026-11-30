@@ -1318,6 +1318,15 @@ mod tests {
         assert_eq!(other.asked_head(plain), Some(Some(("geo".into(), "1".into(), "old".into(), 0))));
         assert_eq!(other.asked_reads(plain), Some(Some(&[][..])));
         assert!(!other.unread.contains_key(plain));
+        // Task #1595 review: one kept while the answering code was a number reads as that number's
+        // text (buildstore::asked::answering_of), never this build's digest: its record asked again.
+        let numbered =
+            serde_json::json!({"fmt": buildstore::asked::RECORD_FMT, "version": "geo", "answering": 2, "line": "old"});
+        std::fs::write(d.path().join("kept/4444444444444444.asked-head"), numbered.to_string()).unwrap();
+        let mut other = TerrainTiles::new(Some(d.path().join("kept")));
+        other.load_asked(&root, &with_plain);
+        assert_eq!(other.asked_head(plain), Some(Some(("geo".into(), "2".into(), "old".into(), 0))));
+        assert!(!buildstore::asked::as_read("geo", "2", "geo"));
         let mut other = TerrainTiles::new(Some(d.path().join("kept")));
         std::fs::rename(d.path().join("aside"), &nas_good).unwrap();
         other.load_asked(&root, &m);

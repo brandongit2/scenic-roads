@@ -1218,12 +1218,19 @@ const KEPT_MAGIC: &[u8; 8] = b"RDCOV008";
 
 /// The kept coverage's file name for the regions' accepted `version` (in the cache's `coverage/`
 /// folder, `inputs::inputs::regions::read::accepted_coverage`): `<hash16>.<format>.cov`, by the
-/// version and the file's format (`KEPT_MAGIC`), so apps of two formats on one Mac (an update's
+/// version, the answering code its grids and edge trees were built by (`ANSWERING`: `Shape::new`
+/// is among its code, so a file of other code is never read for this code's answers, task #1595
+/// review) and the file's format (`KEPT_MAGIC`), so apps of two formats on one Mac (an update's
 /// agent and the jobs an older one left) each keep their own file rather than deleting the other's
 /// as unreadable and, while that one's held, making theirs in memory for good.
 pub fn kept_name(version: &str) -> String {
+    kept_name_by(version, ANSWERING)
+}
+
+/// `kept_name` of a file built by answering code `answering`.
+fn kept_name_by(version: &str, answering: &str) -> String {
     let format = String::from_utf8_lossy(KEPT_MAGIC).to_ascii_lowercase();
-    format!("{}.{format}.cov", store::naming::hash16(version.as_bytes()))
+    format!("{}.{format}.cov", store::naming::hash16(format!("{version} {answering}").as_bytes()))
 }
 
 /// Whether file `name` of the kept coverage's folder is of a newer format than this app's: a kept
@@ -1576,13 +1583,14 @@ pub fn fingerprint_of(shapes: &[Shape], b: [i32; 4]) -> String {
 /// The digest of the code the coverage works out its answers to what a run asked by
 /// (`Coverage::answers`: `contains`, `meets_rect`, `meets_rect_all`, `contains_cell`, `country_at`,
 /// `country_cell`, and the grids and edge trees they read, as `Shape::new` builds them; with all
-/// they name: the inputs crate's build/checks_code.rs `answering_code`). Neither
-/// `Coverage::version` nor `fingerprint` reads it: they digest the rings, buffer and water, so a
-/// change to the answering code moves no identity. A record (buildstore::asked::Record) carries the
+/// they name, the kept file's reading and writing and the shapes' answer memo aside: the inputs
+/// crate's build/checks_code.rs `answering_code`; the kept coverage file is named by it too,
+/// `kept_name`). Neither `Coverage::version` nor `fingerprint` reads it: they digest the rings,
+/// buffer and water, so a change to the answering code moves no identity. A record (buildstore::asked::Record) carries the
 /// digest it was answered by in its cheap test, so once that code changes every record is asked
 /// again, once, and only those answered differently move their key. Held to the code by the inputs
 /// crate's build (`stale_codes`: a warning naming the value to set, and check.sh's guards fail).
-pub const ANSWERING: &str = "02663a41b0a70e3afdebab9a000e1e07";
+pub const ANSWERING: &str = "ba426839175c899994e85aa3695a515e";
 
 /// The zoom of the cells a run's point questions are kept by (`Asking::asked`): a cell whose
 /// neighbourhood answers every point in it alike is kept as that one answer, not its points. A
@@ -2720,6 +2728,22 @@ mod tests {
         let back = kept_back(&c).unwrap();
         assert_eq!(back.shapes.iter().map(|s| s.water).collect::<Vec<_>>(), vec![false, true]);
         assert!(!back.meets_rect(r(1.4)) && back.meets_rect_depth(r(1.4)));
+    }
+
+    /// Task #1595 review: a kept coverage is named by the answering code that built its grids and
+    /// edge trees (`ANSWERING`) beside its version and format, so a file built by other answering
+    /// code (another `Shape::new`) is another file, never read for this code's answers; its format
+    /// still read from its name (`kept_newer`).
+    #[test]
+    fn a_kept_coverage_is_named_by_its_answering_code() {
+        assert_eq!(kept_name("v"), kept_name_by("v", ANSWERING));
+        assert_ne!(kept_name_by("v", ANSWERING), kept_name_by("v", "another"));
+        assert_ne!(kept_name_by("v", ANSWERING), kept_name_by("w", ANSWERING));
+        let format = String::from_utf8_lossy(KEPT_MAGIC).to_ascii_lowercase();
+        assert!(kept_name_by("v", "another").ends_with(&format!(".{format}.cov")));
+        assert!(!kept_newer(&kept_name_by("v", "another")));
+        let next = format!("0123456789abcdef.rdcov{}.cov", u32::from_str_radix(&format[5..], 10).unwrap() + 1);
+        assert!(kept_newer(&next));
     }
 
     /// A kept coverage that isn't a coverage's is not read: an edge from a ring's closing point (to

@@ -971,8 +971,10 @@ regions built, the coverage and the drawing (no area to cover).
 
 **Reading:** `accepted_coverage(root, accepted, cache)` (crate::inputs::regions::read) builds the
 coverage from the stored shapes, regions in id order, shapes in stored order. The agent passes its
-cache folder: the coverage is kept there by the accepted version and the file's format
-(`coverage/<hash16>.rdcov008.cov`, `buildstore::coverage::kept_name`: an older app's file under its
+cache folder: the coverage is kept there by the accepted version, the answering code that built its
+grids (`buildstore::coverage::ANSWERING`, task #1595) and the file's format
+(`coverage/<hash16>.rdcov008.cov`, `buildstore::coverage::kept_name`: a file another answering
+code built is another file, never read for this code's answers; an older app's file under its
 own name, so an update's agent and the jobs an older one left never read each other's as
 unreadable and make theirs in memory; the shapes with their grids and edge trees, tasks #807 and
 #1109, so a read makes nothing again), so each Mac reads a version's geometry files off the NAS and grids them once, a
@@ -987,8 +989,9 @@ plan bench of 11 Nov, 4 MB read in place; the file 1.62 GB with the edge trees, 
 just made is read back from its file the same way, the one made let go. The answers are those of
 the shapes made from the rings, bit for bit (the same values). How the answers are worked out has
 a version of its own, `buildstore::coverage::ANSWERING`: the digest of that code (task #1595:
-`Coverage::answers` and all it names, `contains`, `meets_rect`, the grids and edge trees as
-`Shape::new` builds them, `PLUMBING` aside), held to it as `RESOLUTION_CODE` is (§4.3: the inputs
+`Coverage::answers`, the type `Coverage` with its own answering methods, `Shape::new`, and all
+they name, `contains`, `meets_rect`, the grids and edge trees; `PLUMBING` aside, and the kept file's
+reading and writing and the shapes' answer memo, `ANSWERING_KEPT_OUT` in build/checks_code.rs), held to it as `RESOLUTION_CODE` is (§4.3: the inputs
 crate's build names the value to set when the code moves and it doesn't, and guards.sh fails):
 neither the coverage's version (`Coverage::version`: the rings, buffer and water) nor the file's
 format reads it, so a change moves no identity; the steps keyed on what their runs asked carry it

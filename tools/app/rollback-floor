@@ -6,6 +6,12 @@
 # commit, rebased as it merges, is another), and before the next publish; tools/app/guards.sh
 # refuses a first line that isn't the full id of a commit this tree contains.
 #
+# Task #1595 (its commit on origin's main, the first line above once raised): this app writes a
+# coverage record's answering code (buildstore::asked::Record::answering, and the heads kept beside
+# them, pipeline's agent::tiles::Head) as its digest, a string; an app before it reads only a
+# number there, so every record and head this one put fails to parse for it (Prev::Unparsed, taken
+# for answers flipped) and it reruns every target keyed on what its run asked that ran since.
+#
 # 68b23234b (task #1002, its reader of both shapes): this app writes the unverified uploads
 # (`pending`: hand-offs, records.json, saved.json, pending.json) as a list of content names
 # (buildstore::pending, task #1387); an app before it reads `pending` only as an object of strings,

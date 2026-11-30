@@ -96,9 +96,10 @@ docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, 
     not while a job an earlier agent left runs. A file a job holds stays.
   - **Kept:** the answers (`items/`, `heritage-<date>/`), the trains' stop pairs (`rail/`), the z6 tile
     stages' timings (`unit-stages.json`), what a z6 tile kept that isn't on the NAS yet, and the
-    coverage as last read (`coverage/<hash16>.<format>.cov`, by the regions' accepted version and the
-    file's format). Each read of it there deletes the folder's other files no process holds: another
-    version's or an older format's once the last job mapping it lets go, a `.making` lock whose
+    coverage as last read (`coverage/<hash16>.<format>.cov`, by the regions' accepted version, the
+    answering code that built its grids and the file's format). Each read of it there deletes the
+    folder's other files no process holds: another version's, another answering code's or an older
+    format's once the last job mapping it lets go, a `.making` lock whose
     maker is gone, a dead writer's temporary file; a newer app's format is left (docs/inputs.md
     §6.1.4).
   - Nothing is deleted through a link, nor anything in the NAS's project folder.

@@ -3,7 +3,10 @@
 //! digest, and nothing else does; the typed versions left are held to the code they cover.
 #![cfg(test)]
 
-use super::checks_code::{answering_code, codes, resolution_code, rule_codes, stale_codes, World};
+use super::checks_code::{
+    answering_code, answering_items, codes, coverage_change, resolution_code, rule_codes, stale_codes, World,
+    ANSWERING_KEPT_OUT,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -403,4 +406,52 @@ fn a_stale_held_digest_is_printed_with_the_value_to_set() {
         stale_codes(&w, &regions, &elevation, &coverage).iter().map(|s| format!("{s}\n")).collect::<String>(),
         "build.rs's"
     );
+}
+
+/// Task #1595 review: the coverage's answering code holds `Coverage`'s own answering methods and
+/// the shapes' they call (a change to any of them is stale, as the guard says), and leaves out the
+/// kept file's reading and writing, the shapes' answer memo (`ANSWERING_KEPT_OUT`) and the
+/// coverage's identity (`Coverage::version`, `fingerprint`): a change there asks no record again.
+#[test]
+fn the_answering_code_holds_the_coverages_answering_methods_and_leaves_out_the_rest() {
+    let (mut w, regions, elevation, coverage) = held_sources();
+    let now = answering_code(&w);
+    let items = answering_items(&w);
+    let answering = [
+        ("Coverage", "contains"),
+        ("Coverage", "meets_rect"),
+        ("Coverage", "meets_rect_all"),
+        ("Coverage", "contains_cell"),
+        ("Coverage", "country_at"),
+        ("Coverage", "country_cell"),
+        ("Coverage", "shape_at"),
+        ("Coverage", "box_shape"),
+        ("Coverage", "answers"),
+        ("Shape", "contains_box"),
+        ("Shape", "covers_rect"),
+        ("Shape", "meets_rect_inside"),
+        ("Shape", "new"),
+        ("Grid", "build"),
+    ];
+    for (ty, m) in answering {
+        assert!(items.contains(&format!("buildstore::coverage::{ty}::{m}")), "{ty}::{m}");
+        coverage_change(&mut w, ty, m, 1);
+        assert_ne!(answering_code(&w), now, "{ty}::{m}");
+        let stale = stale_codes(&w, &regions, &elevation, &coverage);
+        assert!(
+            stale.len() == 1 && stale[0].starts_with("buildstore's coverage::ANSWERING is"),
+            "{ty}::{m}: {stale:?}"
+        );
+        coverage_change(&mut w, ty, m, 1u128.wrapping_neg());
+    }
+    assert_eq!(answering_code(&w), now);
+    let left =
+        ANSWERING_KEPT_OUT.iter().map(|n| (*n, *n)).chain([("Coverage", "version"), ("Coverage", "fingerprint")]);
+    for (ty, m) in left {
+        let named = if ty == m { format!("::{m}") } else { format!("::{ty}::{m}") };
+        assert!(!items.iter().any(|i| i.ends_with(&named)), "{ty}::{m}");
+        coverage_change(&mut w, ty, m, 1);
+        assert_eq!(answering_code(&w), now, "{ty}::{m}");
+        coverage_change(&mut w, ty, m, 1u128.wrapping_neg());
+    }
 }

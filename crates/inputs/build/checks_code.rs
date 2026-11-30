@@ -493,6 +493,21 @@ impl World {
             .collect()
     }
 
+    /// `named`'s items, and the impls in module `m` of a type of one of `names` (one hoisted from a
+    /// function's body too, its type declared there) with their methods.
+    fn named_anywhere(&self, c: &str, m: &[String], names: &[&str]) -> Vec<Id> {
+        let mut out = self.named(c, m, names);
+        let Some(module) = self.crates.get(c).and_then(|k| k.modules.get(m)) else { return out };
+        let items = &module.items;
+        let of = |h: usize| matches!(&items[h].kind, Kind::Impl { ty: Some(p), .. } if p.last().is_some_and(|l| names.contains(&l.as_str())));
+        out.extend(
+            (0..items.len())
+                .filter(|&i| of(i) || matches!(&items[i].kind, Kind::Method(h, _) if of(*h)))
+                .map(|i| (c.to_string(), m.to_vec(), i)),
+        );
+        out
+    }
+
     /// Where path `p`, written in module `m` of crate `c` (in an item whose own `use`s are `scope`; as
     /// a `use`'s path when `is_use`), leads. Its first segment placed (the module docs), the rest
     /// from there (`absolute`).
@@ -1739,12 +1754,80 @@ pub fn rule_codes(w: &World) -> Vec<(&'static str, String)> {
 /// The code the coverage's answers to what a run asked are worked out by (buildstore's
 /// `Coverage::answers`: `contains`, `meets_rect`, `meets_rect_all`, `contains_cell`, `country_at`,
 /// `country_cell`, and the grids and edge trees they read, as `Shape::new` builds them), with all
-/// they name but `PLUMBING`. Held to buildstore's `coverage::ANSWERING` (`stale_codes`).
+/// they name but `PLUMBING` and `ANSWERING_KEPT_OUT`. Held to buildstore's `coverage::ANSWERING`
+/// (`stale_codes`). The type `Coverage` is taken too, so its own methods of those names are
+/// (`self.meets_rect(…)` in a method of `Coverage` names nothing a type no item reached would
+/// place).
 pub fn answering_code(w: &World) -> String {
+    w.digest(answering_start(w), &answering_left_out(w))
+}
+
+/// What `answering_code` starts from: `Coverage::answers`, `Shape::new` and the type `Coverage`.
+fn answering_start(w: &World) -> Vec<Id> {
     let m = path(&["coverage"]);
     let mut start = method(w, "buildstore", &m, "Coverage", "answers");
     start.extend(method(w, "buildstore", &m, "Shape", "new"));
-    w.digest(start, &plumbing(w))
+    let ty = w.named("buildstore", &m, &["Coverage"]);
+    assert_eq!(ty.len(), 1, "buildstore's coverage::Coverage");
+    start.extend(ty);
+    start
+}
+
+/// The items of buildstore's coverage module that work out no answer, left out of
+/// `answering_code` beside `PLUMBING` (task #1595 review): the kept file's reading and writing
+/// (`At`, `Read`: a kept file's format is its own, `KEPT_MAGIC`) and the memo of the shapes'
+/// answers by key and its budget (`Memo`, `MEMOS`, `MEMO_CAP`, `Budget`), whose change would ask
+/// every record again for nothing.
+pub const ANSWERING_KEPT_OUT: [&str; 6] = ["At", "Read", "Memo", "MEMOS", "MEMO_CAP", "Budget"];
+
+/// The items `answering_code` digests, each as `<crate>::<module>::<name>` (a method as
+/// `<Type>::<name>`, an impl's header as `impl <Type>`), for its tests.
+#[cfg(test)]
+pub fn answering_items(w: &World) -> BTreeSet<String> {
+    w.closure(answering_start(w), &answering_left_out(w))
+        .iter()
+        .map(|id| {
+            let (c, m, i) = id;
+            let items = &w.crates[c].modules[m].items;
+            let ty = |h: usize| match &items[h].kind {
+                Kind::Impl { ty: Some(p), .. } => p.last().cloned().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let name = match &items[*i].kind {
+                Kind::Method(h, n) => format!("{}::{n}", ty(*h)),
+                Kind::Impl { .. } => format!("impl {}", ty(*i)),
+                _ => items[*i].names.join("/"),
+            };
+            format!("{c}::{}::{name}", m.join("::"))
+        })
+        .collect()
+}
+
+/// World `w` as though the code of the method `name` of type `ty` in buildstore's coverage module
+/// (`ty` == `name`: an item of that name, with its impls and their methods) had changed: those
+/// items' digests moved by `by` (back by its negation), for the tests of what `answering_code`
+/// covers.
+#[cfg(test)]
+pub fn coverage_change(w: &mut World, ty: &str, name: &str, by: u128) {
+    let m = path(&["coverage"]);
+    let ids: Vec<Id> =
+        if ty == name { w.named_anywhere("buildstore", &m, &[name]) } else { method(w, "buildstore", &m, ty, name) };
+    assert!(!ids.is_empty(), "coverage's {ty}::{name}");
+    for (c, m, i) in ids {
+        let it = &mut w.crates.get_mut(&c).unwrap().modules.get_mut(&m).unwrap().items[i];
+        it.digest = it.digest.wrapping_add(by);
+    }
+}
+
+/// `PLUMBING`'s items and `ANSWERING_KEPT_OUT`'s (each there, asserted).
+fn answering_left_out(w: &World) -> BTreeSet<Id> {
+    let mut out = plumbing(w);
+    for n in ANSWERING_KEPT_OUT {
+        let found = w.named_anywhere("buildstore", &path(&["coverage"]), &[n]);
+        assert!(!found.is_empty(), "buildstore's coverage: no {n}");
+        out.extend(found);
+    }
+    out
 }
 
 /// The held digests that no longer match the code they cover (#1578), each as what to set:
