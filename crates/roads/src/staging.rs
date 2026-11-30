@@ -796,9 +796,9 @@ mod tests {
             Out::unbound(&store::nasfs::NasRoot::local_for_test(&d.path().join("root")), &d.path().join("scratch"))
                 .unwrap();
         // 16 × 16 z14 tiles of 300 KB each (past the spans' gap: every other one wanted is its own
-        // span), bytes of their own.
+        // span), bytes of their own (none the same: a pack keeps one copy of a blob).
         let blob = |x: u32, y: u32| -> Vec<u8> {
-            let mut s = (x as u64) << 32 | y as u64 | 1;
+            let mut s = ((x as u64) << 32 | y as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
             (0..300_000)
                 .map(|_| {
                     s ^= s << 13;
@@ -832,10 +832,11 @@ mod tests {
         let place = src.file(&logical, &reading).unwrap();
         let pf = place.loc().open_plain().unwrap();
         let idx = PackIndex::read_from(&pf).unwrap();
-        let want: Vec<(u8, u32, u32)> = (x0..x0 + 16)
-            .flat_map(|x| (y0..y0 + 16).map(move |y| (14, x, y)))
-            .filter(|t| (t.1 + t.2) % 2 == 0)
-            .collect();
+        // (Every other tile in the pack's order: each wanted one 300 KB from the next, its own span.)
+        let mut all_tiles: Vec<(u8, u32, u32)> =
+            (x0..x0 + 16).flat_map(|x| (y0..y0 + 16).map(move |y| (14, x, y))).collect();
+        all_tiles.sort_unstable_by_key(|t| idx.find(t.0, t.1, t.2).unwrap().offset);
+        let want: Vec<(u8, u32, u32)> = all_tiles.into_iter().step_by(2).collect();
         let r = Reading::default();
         let mut got: Vec<(u8, u32, u32)> = Vec::new();
         let mut read_at_first = None;
