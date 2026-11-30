@@ -7,8 +7,10 @@
 //! Only what was measured the way the step runs now counts (crate::coord::cost_version, its memory
 //! and time): a run or a floor of an older way of it (a z6 tile's before its v2, whose measures held
 //! malloc's cached freed blocks) is neither a measure nor one of the model's runs, and bounds no run
-//! of the way it runs now (only a cold start's packing reads it, `Book::older_mem`, below). Disk
-//! floors carry no version and always count.
+//! of the way it runs now (only a cold start's packing reads it, `Book::older_mem`, below). A run
+//! of the code it runs now at an earlier memory version (crate::agent::seam::Plan::memory_moved)
+//! measured its memory another way, and bounds nothing at all. Disk floors carry no version and
+//! always count.
 //!
 //! - **Measured**: the target's own run, never below its floor (crate::agent::memguard::Floor), its
 //!   memory times its step's spread over its reruns about its peak (`Reruns::spread`); a floor alone counts as its
@@ -792,6 +794,10 @@ impl<'a> Book<'a> {
     pub fn older_mem(&self, step: &str, target: &str) -> Option<u64> {
         let md = self.model(step);
         let (way, older) = md.older.as_ref()?;
+        // (Of the code it runs now at an earlier memory version: measured another way, no figure.)
+        if self.the_plan.memory_moved(step, *way) {
+            return None;
+        }
         let own = self.costs.get(&cost_key(step, target)).filter(|c| c.v == *way && !is_drop(c)).map(|c| c.peak_mb);
         let by_size = older.mem(&self.sizes_by(step, target, None, |v| v == *way), 0);
         by_size.into_iter().chain(own).max().filter(|&mb| mb > 0)
@@ -928,7 +934,13 @@ impl<'a> Book<'a> {
         // target's own run of another way bounds it below, a heavy target never sized by a few
         // light runs of the new way: bldprep's 10.8 GB against its 173 MB median. A cold start
         // (`Table`) is the coordinator's provisional need's, which reads that run already.)
-        let mb = match self.costs.get(&key).filter(|c| few && from != From::Table && !is_drop(c)) {
+        // (Not one of the code it runs now at an earlier memory version: its memory was measured
+        // another way, task #1607's resident sizes.)
+        let mb = match self
+            .costs
+            .get(&key)
+            .filter(|c| few && from != From::Table && !is_drop(c) && !self.the_plan.memory_moved(step, c.v))
+        {
             Some(c) => mb.max(c.peak_mb),
             None => mb,
         };

@@ -274,8 +274,11 @@ pub trait Plan: Send + Sync {
     /// publishes nothing.
     fn publishes(&self, step: &str) -> bool;
     /// The way `step` runs now: a cost measured another way says nothing of what a run takes now
-    /// (a task's kind, or a step the table doesn't know: 0).
+    /// (a step the table doesn't know: 0).
     fn cost_version(&self, step: &str) -> u32;
+    /// Whether way `v` of `step` is its code now at an earlier memory version: its memory was
+    /// measured another way, so a cost of it bounds nothing (crate::needs).
+    fn memory_moved(&self, step: &str, v: u32) -> bool;
     /// The steps whose targets `step`'s `target` reads by its own name, in its reads' order.
     fn sources_naming(&self, step: &str, target: &str) -> Vec<&'static str>;
     /// The noun `step`'s targets are counted in.

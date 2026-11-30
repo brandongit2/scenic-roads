@@ -1143,7 +1143,7 @@ string; a version a key reads another way is not found), then its memory version
 the line `v memory <n>`, none at 0); 0 for a step that declares none (osm-pass, pass-sets,
 buildings, prune, the catalogue and the catalogue held, inputs, backup). A task's kind
 (`steps::TASKS`) has the way of the step that offers it (the line `v step <its way>`) and its own
-memory version. A peak is what a job's processes held together, their footprints summed as the
+memory version; 0 for one that declares none. A peak is what a job's processes held together, their footprints summed as the
 memory guard measures a job (`jobrt::sys::group_peak`), never a resident size, which counts the
 files a program maps (task #1607: a z6 tile's elevation program over 27 GB of packs, 12.3 GB
 resident, 1.0 GB its footprint); unit's memory version 2, gc's and redo's 1 and each task kind's
@@ -1164,7 +1164,9 @@ app keeps them as of another way (sizing nothing but a cold start), as a lead st
 app keeps a new member's; once each Mac runs the new app (docs/building.md §2, Restarts), their
 runs are of one way again. While a step has fewer than `MIN_RUNS` runs of the way it runs now, a
 target's own run of another way bounds its memory below (bldprep's heaviest, 10.8 GB against its
-173 MB median, is never sized by a few light runs of the new way). A target's
+173 MB median, is never sized by a few light runs of the new way), but for a run of the code it
+runs now at an earlier memory version (`steps::memory_moved`), whose memory was measured another
+way: that bounds nothing, nor sizes a cold start (`Book::older_mem`). A target's
 memory, disk and time are its own run's (memory never below its floor), its memory times its
 step's **spread over its reruns** (`needs::Reruns::spread`, task #1586): of each of its targets
 that reran one of the way it runs now on as many threads (`Cost::was_mb`) after a run that peaked

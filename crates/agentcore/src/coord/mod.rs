@@ -266,8 +266,8 @@ fn is_zero64(v: &u64) -> bool {
 /// The way a step runs now, as far as its memory and time go (crate::agent::steps::cost_version:
 /// a hash of the code versions its outputs are keyed by): a cost or floor measured another way
 /// says nothing of what a run takes now. Ways are equal or not, never ordered. A task's kind: its
-/// offering step's way and its own memory version's. A step that declares no versions, or a name
-/// the table doesn't know: 0.
+/// offering step's way and its own memory version's. A step or task kind that declares no
+/// versions, or a name the table doesn't know: 0.
 #[cfg(test)]
 pub fn cost_version(step: &str) -> u32 {
     crate::agent::seam::for_tests().cost_version(step)

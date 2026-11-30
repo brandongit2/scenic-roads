@@ -202,6 +202,26 @@ pub fn cost_version(step: &str) -> u32 {
     ways.get(step).copied().unwrap_or(0)
 }
 
+/// Whether `v` is a way `step` (a step or a task's kind) ran at its code versions now but an
+/// earlier memory version (`memory_v`): its memory was measured another way, so a cost of it
+/// bounds nothing of a run now (agentcore::needs::Book::mem_within's target's own run of another
+/// way, `older_mem`), where a run of an earlier code version still does.
+pub fn memory_moved(step: &str, v: u32) -> bool {
+    static EARLIER: std::sync::OnceLock<std::collections::HashMap<&'static str, Vec<u32>>> = std::sync::OnceLock::new();
+    let earlier = EARLIER.get_or_init(|| {
+        let mut m: std::collections::HashMap<&'static str, Vec<u32>> = TABLE
+            .iter()
+            .map(|r| (r.name, (0..r.memory_v).map(|k| way_of(&Step { memory_v: k, ..*r })).collect()))
+            .collect();
+        for t in &TASKS {
+            let step_v = cost_version(t.step);
+            m.insert(t.name, (0..t.memory_v).map(|k| task_way(&Task { memory_v: k, ..*t }, step_v)).collect());
+        }
+        m
+    });
+    earlier.get(step).is_some_and(|ws| ws.contains(&v))
+}
+
 /// `cost_version` of row `r`, worked out.
 fn way_of(r: &Step) -> u32 {
     let mut lines: Vec<String> =
@@ -213,13 +233,13 @@ fn way_of(r: &Step) -> u32 {
 }
 
 /// `cost_version` of task kind `t`, its offering step's way `step_v`: a task runs its step's last
-/// programs, so its memory moves with that step's way, and with its own memory version.
+/// programs, so its memory moves with that step's way, and with its own memory version; 0 for a
+/// kind that declares no memory version.
 fn task_way(t: &Task, step_v: u32) -> u32 {
-    let mut lines = vec![format!("v step {step_v}")];
-    if t.memory_v > 0 {
-        lines.push(format!("v memory {}", t.memory_v));
+    if t.memory_v == 0 {
+        return 0;
     }
-    way_of_lines(&lines)
+    way_of_lines(&[format!("v step {step_v}"), format!("v memory {}", t.memory_v)])
 }
 
 /// A way of `lines` (`cost_version`): a hash of them, never 0; 0 for none.
@@ -2683,6 +2703,15 @@ mod tests {
             assert_eq!(b.mem(step, target, 0, 3_700).1, From::Table, "{step} {target}: a cold start");
         }
         assert_eq!(b.model("unit").needs.runs, 0, "none of them a run of the way it runs now");
+        assert_eq!(b.older_mem("unit", "6/18/23"), None, "nor its cold start's figure");
+        // (With a run of the way it runs now, its guess comes first, and its own line bounds it
+        // nothing: a figure measured another way, where a run of earlier code would.)
+        let now = Cost { v: super::cost_version("unit"), peak_mb: 1_968, ..rss(0) };
+        costs.insert("6/2/1".into(), now);
+        let b = Book::pool(crate::agent::theplan::the_plan(), &costs, None, inputs);
+        assert_eq!(b.mem("unit", "6/18/23", 0, 3_700), (3_700, From::Guess));
+        assert!(super::memory_moved("unit", rss_way) && super::memory_moved("tail", 0));
+        assert!(!super::memory_moved("unit", super::cost_version("unit")));
     }
 
     /// Task #1253: a step's cost version is derived from the code versions its outputs are keyed

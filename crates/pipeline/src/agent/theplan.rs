@@ -55,6 +55,9 @@ impl Plan for ThePlan {
     fn cost_version(&self, step: &str) -> u32 {
         steps::cost_version(step)
     }
+    fn memory_moved(&self, step: &str, v: u32) -> bool {
+        steps::memory_moved(step, v)
+    }
     fn sources_naming(&self, step: &str, target: &str) -> Vec<&'static str> {
         let reads = steps::row(step).map_or(&[][..], |r| r.reads);
         reads
