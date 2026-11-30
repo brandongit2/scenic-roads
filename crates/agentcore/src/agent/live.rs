@@ -116,9 +116,6 @@ const MAGIC_V1: &[u8; 8] = b"SCLIVE01";
 
 /// The series' names (units in the name; docs/pool.md §10).
 pub const NAS_MS: &str = "nas_ms";
-/// The NAS's answers on the probe's own ssh (ms: crate::agent::apart), apart from the jobs' SMB
-/// session.
-pub const NAS_APART_MS: &str = "nas_apart_ms";
 pub const LOAD: &str = "load1";
 pub const MEM_FREE: &str = "mem_free_pct";
 /// The memory available (GB: jobrt::sys::memory_available), and what compressing idle memory frees
@@ -192,9 +189,8 @@ pub const NAS_DISK_BUSY: &str = "nas_disk_busy_pct";
 /// The pacing of the pool's NAS work on the lead, every 10 s (`record_pace`; task #1417,
 /// jobrt::budget::nas::Pace): its window and the weight the pool's leased jobs hold (% of the NAS
 /// as probed), and the counted Mac's ratio (one more than its excess over the least floor: a Mac
-/// missing its deadlines at jobrt::budget::nas::RATIO_MOST), and its probe apart's, judged or in
-/// shadow (jobrt::budget::nas::Reading::probe_ratio, task #1552).
-pub const POOL_PACE: [&str; 4] = ["pool_nas_window_pct", "pool_nas_used_pct", "pool_nas_answer_x", "pool_nas_apart_x"];
+/// missing its deadlines at jobrt::budget::nas::RATIO_MOST).
+pub const POOL_PACE: [&str; 3] = ["pool_nas_window_pct", "pool_nas_used_pct", "pool_nas_answer_x"];
 
 /// The NAS files kept for the file stream (the newest).
 pub const FILES: usize = 200;
@@ -378,21 +374,14 @@ pub struct Store {
     sampling: AtomicBool,
     /// Each core's share busy over the last second (`cores_now` in an answer).
     cores_now: Mutex<Vec<f64>>,
-    /// The probe apart's cadence as the pool's settings last said it (s, `nas-apart-seconds`, set
-    /// by `answer_in`; 0: off).
-    apart_s: std::sync::atomic::AtomicU64,
 }
 
 /// The NAS as the agent reaches it (`Store::root`): its root (None: away), the link and since
-/// when (`Store::set_link`; None: not said yet), and the probe apart's connections opened, its
-/// answers past their deadline, and why it is down (None: answering, or off; crate::agent::apart).
+/// when (`Store::set_link`; None: not said yet).
 #[derive(Default)]
 struct Reach {
     root: Option<store::nasfs::NasRoot>,
     links: Vec<Stint>,
-    apart_connects: u64,
-    apart_timeouts: u64,
-    apart_down: Option<String>,
 }
 
 /// A stint on one of the NAS's links as a Mac reaches it (`Store::set_link`): its key (at home or
@@ -445,12 +434,11 @@ impl Store {
             file,
             host: host.to_string(),
             nas: Mutex::new(None),
-            root: Mutex::new(Reach { root: None, links, ..Default::default() }),
+            root: Mutex::new(Reach { root: None, links }),
             net: Mutex::new(None),
             files: Mutex::default(),
             sampling: AtomicBool::new(false),
             cores_now: Mutex::new(Vec::new()),
-            apart_s: std::sync::atomic::AtomicU64::new(jobrt::budget::nas::APART_S),
         })
     }
 
@@ -487,18 +475,11 @@ impl Store {
     /// that floor is young (under `k.young_spans` of spans measured on the link within
     /// `k.floor_s`: its answers may then cut the pool's window, never grow it, as a floor taken on
     /// a new link under load would read the load as its best). None: no listing over the span but
-    /// the cache's. Of the series `name`: `NAS_MS`, the listings on the jobs' session, or
-    /// `NAS_APART_MS`, the probe apart's answers (over its cadence where that's longer than the
-    /// span). A span counts toward the floor when its points leave no gap longer than the series'
-    /// cadence (`NAS_EVERY`, `Tuning::apart_s`) from its start on (for the listings, every bucket
-    /// of the span: a probe 15 s apart fills two buckets of three), and each bucket stands for
-    /// that cadence's buckets in the young test.
-    pub fn nas_answers(&self, name: &str, now: u64, k: &jobrt::budget::nas::Tuning) -> Option<(f64, f64, bool)> {
+    /// the cache's. Of the listings on the jobs' session (`NAS_MS`): a span counts toward the
+    /// floor when its points leave no gap longer than their cadence (`NAS_EVERY`) from its start
+    /// on, every bucket of the span.
+    pub fn nas_answers(&self, now: u64, k: &jobrt::budget::nas::Tuning) -> Option<(f64, f64, bool)> {
         use jobrt::budget::nas::answer_of;
-        let apart = name == NAS_APART_MS;
-        let span_s = if apart { k.span_s.max(k.apart_s) } else { k.span_s };
-        let every = if apart { k.apart_s } else { NAS_EVERY.as_secs() };
-        let k = &jobrt::budget::nas::Tuning { span_s, ..*k };
         let from = now.saturating_sub(k.floor_s);
         let spans: Vec<(u64, u64)> = {
             let g = self.root.lock().ok()?;
@@ -516,9 +497,9 @@ impl Store {
         let (step, _) = TIERS[1];
         let m = (k.span_s / step).max(1);
         // (The most buckets from one point to the next: 1 for listings every 5 s.)
-        let gap = every.div_ceil(step).max(1);
+        let gap = NAS_EVERY.as_secs().div_ceil(step).max(1);
         let s = self.series.lock().ok()?;
-        let series = s.get(name)?;
+        let series = s.get(NAS_MS)?;
         let ms = answer_of(
             series.buckets(1, now.saturating_sub(k.span_s), now + 1).iter().flat_map(samples_of),
             k.cached_ms,
@@ -556,33 +537,11 @@ impl Store {
     /// `nas_at`), its jobs' NAS traffic over the same span (`nas_traffic`: each `NAS_TRAFFIC`
     /// series' mean over `k.span_s`; None while one has no point in it) and NAS calls at `now` as
     /// this store has them (`nas_answers`, `calls_now`): a member's beat sets them as it goes, the
-    /// lead's prober its own Mac's as it reads. The answers judged are the probe apart's while it
-    /// is on (`Tuning::apart_s`), judges (`Tuning::apart_judges`) and has answered over the span
-    /// (`nas_apart_s` its cadence), else the jobs' session's listings; the probe as it stands
-    /// either way (`nas_apart`: its answer and floor, cadence, connections and answers past their
-    /// deadline, and why it is down while it has no answer in the span; None: off). The cadence
-    /// is kept for the NAS thread (`spawn`).
+    /// lead's prober its own Mac's as it reads.
     pub fn answer_in(&self, cap: &mut crate::coord::Capacity, now: u64, k: &jobrt::budget::nas::Tuning) {
-        self.apart_s.store(k.apart_s, Ordering::Relaxed);
-        let probe = (k.apart_s > 0).then(|| self.nas_answers(NAS_APART_MS, now, k)).flatten();
-        let judged = probe.filter(|_| k.apart_judges);
-        let a = judged.or_else(|| self.nas_answers(NAS_MS, now, k));
+        let a = self.nas_answers(now, k);
         (cap.nas_ms, cap.nas_floor_ms) = (a.map(|a| a.0), a.map(|a| a.1));
         cap.nas_young = a.is_some_and(|a| a.2);
-        cap.nas_apart_s = if judged.is_some() { k.apart_s } else { 0 };
-        cap.nas_apart = (k.apart_s > 0).then(|| {
-            let r = self.root.lock();
-            let (connects, timeouts, down) =
-                r.as_ref().map_or((0, 0, None), |r| (r.apart_connects, r.apart_timeouts, r.apart_down.clone()));
-            jobrt::budget::nas::Apart {
-                ms: probe.map(|p| p.0),
-                floor_ms: probe.map(|p| p.1),
-                every_s: k.apart_s,
-                connects,
-                timeouts,
-                down: down.filter(|_| probe.is_none()),
-            }
-        });
         cap.nas_at = now;
         cap.nas_calls = self.calls_now(now);
         let traffic: Option<Vec<f64>> = NAS_TRAFFIC.iter().map(|n| self.mean(n, now, k.span_s)).collect();
@@ -662,8 +621,7 @@ impl Store {
     }
 
     /// The pacing's reading at `t` (`POOL_PACE`): its window, the weight in use, and the counted
-    /// Mac's ratio and its probe apart's where read (jobrt::budget::nas::Reading::ratio,
-    /// `probe_ratio`).
+    /// Mac's ratio where read (jobrt::budget::nas::Reading::ratio).
     pub fn record_pace(&self, t: u64, p: &jobrt::budget::nas::Pace) {
         let pct = |w: u32| f64::from(w) / 10.0;
         self.record(POOL_PACE[0], t, pct(p.window()));
@@ -671,9 +629,6 @@ impl Store {
             self.record(POOL_PACE[1], t, pct(r.in_use));
             if let Some(x) = r.ratio {
                 self.record(POOL_PACE[2], t, x);
-            }
-            if let Some(x) = r.probe_ratio {
-                self.record(POOL_PACE[3], t, x);
             }
         }
     }
@@ -871,13 +826,6 @@ impl Store {
     #[cfg(test)]
     pub fn samples_nas(&self) -> bool {
         self.nas.lock().is_ok_and(|n| n.is_some())
-    }
-
-    /// Where the probe apart runs now (None: not run; crate::agent::apart): the NAS's root while a
-    /// build runs (`set_nas`) and the probe is on (`Tuning::apart_s` past 0).
-    fn apart_root(&self) -> Option<store::nasfs::NasRoot> {
-        let on = self.apart_s.load(Ordering::Relaxed) > 0;
-        self.nas.lock().ok().and_then(|n| n.clone()).filter(|_| on)
     }
 
     /// The proxy's counts, answered and sampled from here on.
@@ -1080,7 +1028,6 @@ pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) 
             }
         })
         .ok();
-    let apart = store.clone();
     std::thread::Builder::new()
         .name("live-nas".into())
         .spawn(move || {
@@ -1101,44 +1048,6 @@ pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) 
                     }
                 }
                 std::thread::sleep(NAS_EVERY);
-            }
-        })
-        .ok();
-    std::thread::Builder::new()
-        .name("live-nas-apart".into())
-        .spawn(move || {
-            // (One probe for the agent's whole run: its backoff and counts kept across builds and
-            // folders, its connection closed while idle.)
-            let mut probe: Option<super::apart::Probe> = None;
-            loop {
-                let every = apart.apart_s.load(Ordering::Relaxed);
-                let root = apart.apart_root();
-                let down = match root.map(|r| store::nas::on_nas(&r.unchecked_path())) {
-                    None => {
-                        if let Some(p) = probe.as_mut() {
-                            p.idle();
-                        }
-                        None
-                    }
-                    Some(None) => Some("the share isn't mounted".to_string()),
-                    Some(Some(dir)) => {
-                        let cmd = super::apart::ssh_command(&dir);
-                        let p = probe.get_or_insert_with(|| {
-                            super::apart::Probe::new(cmd.clone(), buildstore::nasssh::SSH_START)
-                        });
-                        p.retarget(cmd);
-                        if let Ok(d) = p.ask(super::nasread::DEADLINE) {
-                            apart.record(NAS_APART_MS, now_s(), d.as_secs_f64() * 1000.0);
-                        }
-                        p.down().map(str::to_string)
-                    }
-                };
-                let counts = probe.as_ref().map_or((0, 0), |p| (p.connects, p.timeouts));
-                if let Ok(mut r) = apart.root.lock() {
-                    r.apart_down = down;
-                    (r.apart_connects, r.apart_timeouts) = counts;
-                }
-                std::thread::sleep(if every == 0 { NAS_EVERY } else { Duration::from_secs(every) });
             }
         })
         .ok();
@@ -1389,22 +1298,6 @@ impl NasRates {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The probe apart runs at the NAS's root only while a build runs (`set_nas`) and the probe is
-    /// on: no root, or the probe off, runs none.
-    #[test]
-    fn the_probe_apart_runs_only_while_a_build_runs_and_it_is_on() {
-        let l = Store::new(None, "m4");
-        assert!(l.apart_root().is_none(), "no build running");
-        let root = store::nasfs::NasRoot::local_for_test("/nas");
-        l.set_nas(Some(&root));
-        assert!(l.apart_root().is_some());
-        l.apart_s.store(0, Ordering::Relaxed);
-        assert!(l.apart_root().is_none(), "the probe off");
-        l.apart_s.store(5, Ordering::Relaxed);
-        l.set_nas(None);
-        assert!(l.apart_root().is_none(), "the build over");
-    }
 
     #[test]
     fn a_bucket_keeps_the_least_mean_and_most_in_every_ring() {
@@ -1734,16 +1627,16 @@ mod tests {
             s.record(NAS_MS, t, if t < t0 + 3600 { 5.0 } else { 10.0 });
         }
         let now = t0 + 3 * 3600 - 1;
-        assert_eq!(s.nas_answers(NAS_MS, now, &k), Some((10.0, 5.0, false)), "the day's least");
+        assert_eq!(s.nas_answers(now, &k), Some((10.0, 5.0, false)), "the day's least");
         let half = jobrt::budget::nas::Tuning { floor_s: 1800, ..k };
-        assert_eq!(s.nas_answers(NAS_MS, now, &half), Some((10.0, 10.0, false)), "a half hour's drifts up under load");
+        assert_eq!(s.nas_answers(now, &half), Some((10.0, 10.0, false)), "a half hour's drifts up under load");
         // (Away now: a floor of its own from the change, young until ten minutes are measured.)
         let moved = t0 + 4 * 3600;
         s.set_link(false, moved);
         for t in (moved..moved + 120).step_by(5) {
             s.record(NAS_MS, t, 40.0);
         }
-        assert_eq!(s.nas_answers(NAS_MS, moved + 119, &k), Some((40.0, 40.0, true)));
+        assert_eq!(s.nas_answers(moved + 119, &k), Some((40.0, 40.0, true)));
         let mut cap = crate::coord::Capacity::default();
         s.answer_in(&mut cap, moved + 119, &k);
         assert_eq!(
@@ -1753,15 +1646,15 @@ mod tests {
         for t in (moved + 120..moved + 900).step_by(5) {
             s.record(NAS_MS, t, 40.0);
         }
-        assert_eq!(s.nas_answers(NAS_MS, moved + 899, &k), Some((40.0, 40.0, false)), "measured long enough");
+        assert_eq!(s.nas_answers(moved + 899, &k), Some((40.0, 40.0, false)), "measured long enough");
         let longer = jobrt::budget::nas::Tuning { young_spans: 40, ..k };
-        assert_eq!(s.nas_answers(NAS_MS, moved + 899, &longer), Some((40.0, 40.0, true)), "nas-young-spans as set");
+        assert_eq!(s.nas_answers(moved + 899, &longer), Some((40.0, 40.0, true)), "nas-young-spans as set");
         // (Restarted on the same link: its stints kept.)
         s.save();
         let back = Store::new(Some(f.clone()), "m1");
         back.set_root(Some(&root));
         back.set_link(false, moved + 900);
-        assert_eq!(back.nas_answers(NAS_MS, moved + 899, &k), Some((40.0, 40.0, false)));
+        assert_eq!(back.nas_answers(moved + 899, &k), Some((40.0, 40.0, false)));
         // (Home again, under load: its own floor, the stint at home's, taken up, not the load's;
         // then flapping away and back never makes it the load.)
         let home = moved + 1000;
@@ -1769,13 +1662,13 @@ mod tests {
         for t in (home..home + 120).step_by(5) {
             back.record(NAS_MS, t, 30.0);
         }
-        assert_eq!(back.nas_answers(NAS_MS, home + 119, &k), Some((30.0, 5.0, false)), "its floor at home again");
+        assert_eq!(back.nas_answers(home + 119, &k), Some((30.0, 5.0, false)), "its floor at home again");
         back.set_link(false, home + 120);
         back.set_link(true, home + 130);
         for t in (home + 130..home + 250).step_by(5) {
             back.record(NAS_MS, t, 30.0);
         }
-        assert_eq!(back.nas_answers(NAS_MS, home + 249, &k), Some((30.0, 5.0, false)));
+        assert_eq!(back.nas_answers(home + 249, &k), Some((30.0, 5.0, false)));
         let kept: Vec<Stint> = serde_json::from_slice(&std::fs::read(f.with_file_name(LINK_FILE)).unwrap()).unwrap();
         assert_eq!(
             kept.iter().map(|l| (&l.key[..4], l.from, l.to)).collect::<Vec<_>>(),
@@ -1787,7 +1680,7 @@ mod tests {
                 ("home", home + 130, None),
             ]
         );
-        assert_eq!(Store::new(None, "m1").nas_answers(NAS_MS, now, &k), None, "nothing measured");
+        assert_eq!(Store::new(None, "m1").nas_answers(now, &k), None, "nothing measured");
     }
 
     /// A Mac's NAS answer is the lower quartile of its span's listings, the SMB cache's left out
@@ -1804,7 +1697,7 @@ mod tests {
             for (i, ms) in ms.into_iter().enumerate() {
                 s.record(NAS_MS, at + 5 * i as u64, ms);
             }
-            s.nas_answers(NAS_MS, at + 29, &k).map(|a| (a.0, a.1))
+            s.nas_answers(at + 29, &k).map(|a| (a.0, a.1))
         };
         // (Its listings from the cache, an eighth of a ms, left out: the floor the NAS's own.)
         assert_eq!(span(t0, [0.125, 3.0, 0.125, 3.25, 3.5, 3.0]), Some((3.0, 3.0)));
@@ -1812,92 +1705,7 @@ mod tests {
         assert_eq!(span(t0 + 60, [41.0, 3.0, 60.0, 80.0, 95.0, 41.0]), Some((41.0, 3.0)), "most queued");
         assert_eq!(span(t0 + 90, [0.125; 6]), None, "the cache's alone: no answer");
         let all = jobrt::budget::nas::Tuning { cached_ms: 0.0, ..k };
-        assert_eq!(
-            s.nas_answers(NAS_MS, t0 + 119, &all).map(|a| a.0),
-            Some(0.125),
-            "nas-cached-ms 0: every listing counts"
-        );
-    }
-
-    /// Task #1552: a Mac's answers for its lead are its probe's on its own ssh while it answers
-    /// and the pool's `nas-apart-judges` is on (its cadence said, `nas_apart_s`), its floor that
-    /// probe's; in shadow (the default) its listings on the jobs' session, the probe's figures
-    /// beside them (`nas_apart`); down or off, the listings, why it's down said only while it has
-    /// no answer in the span.
-    #[test]
-    fn a_macs_answers_are_its_probe_aparts_while_it_answers_and_judges() {
-        let shadow = jobrt::budget::nas::Tuning::default();
-        let k = jobrt::budget::nas::Tuning { apart_judges: true, ..shadow };
-        let s = Store::new(None, "m6");
-        let t0 = 1_700_000_000;
-        for i in 0..6 {
-            // (The jobs' session stalled behind its own jobs' traffic; the probe apart not.)
-            s.record(NAS_MS, t0 + 5 * i, 300.0);
-            s.record(NAS_APART_MS, t0 + 5 * i, 12.0);
-        }
-        {
-            let mut r = s.root.lock().unwrap();
-            (r.apart_connects, r.apart_timeouts) = (2, 1);
-            // (A reason left from before its last answers: not said while it answers.)
-            r.apart_down = Some("an old one".into());
-        }
-        let mut cap = crate::coord::Capacity::default();
-        s.answer_in(&mut cap, t0 + 29, &k);
-        assert_eq!((cap.nas_ms, cap.nas_floor_ms, cap.nas_apart_s), (Some(12.0), Some(12.0), 5));
-        let probe = jobrt::budget::nas::Apart {
-            ms: Some(12.0),
-            floor_ms: Some(12.0),
-            every_s: 5,
-            connects: 2,
-            timeouts: 1,
-            down: None,
-        };
-        assert_eq!(cap.nas_apart.as_ref(), Some(&probe));
-        assert_eq!(s.apart_s.load(Ordering::Relaxed), 5, "the cadence kept for the NAS thread");
-        // (In shadow: the listings judged, the probe's figures beside them.)
-        s.answer_in(&mut cap, t0 + 29, &shadow);
-        assert_eq!((cap.nas_ms, cap.nas_apart_s), (Some(300.0), 0));
-        assert_eq!(cap.nas_apart.as_ref(), Some(&probe));
-        // (Off: the listings, no probe said.)
-        let off = jobrt::budget::nas::Tuning { apart_s: 0, ..k };
-        s.answer_in(&mut cap, t0 + 29, &off);
-        assert_eq!((cap.nas_ms, cap.nas_apart_s, cap.nas_apart.as_ref()), (Some(300.0), 0, None));
-        assert_eq!(s.apart_s.load(Ordering::Relaxed), 0);
-        // (Down: none of its answers in the span; the listings, and why.)
-        s.root.lock().unwrap().apart_down = Some("its connection ended".into());
-        for i in 0..6 {
-            s.record(NAS_MS, t0 + 60 + 5 * i, 250.0);
-        }
-        s.answer_in(&mut cap, t0 + 89, &k);
-        assert_eq!((cap.nas_ms, cap.nas_apart_s), (Some(250.0), 0));
-        let p = cap.nas_apart.unwrap();
-        assert_eq!((p.ms, p.down.as_deref()), (None, Some("its connection ended")));
-    }
-
-    /// Task #1552's review: a probe answering less often than the 10-s ring's buckets (15 s
-    /// apart: two buckets of three) still has a floor, the least of its spans; one answering
-    /// every minute, over a span its cadence long, an answer at all.
-    #[test]
-    fn a_sparse_probes_floor_is_its_spans_least() {
-        let k = jobrt::budget::nas::Tuning { apart_s: 15, ..Default::default() };
-        let s = Store::new(None, "m6");
-        let t0 = 1_700_000_000;
-        // (Ten minutes at 6 ms, then a minute at 30 ms.)
-        for i in 0..44 {
-            s.record(NAS_APART_MS, t0 + 15 * i, if i < 40 { 6.0 } else { 30.0 });
-        }
-        let now = t0 + 15 * 43 + 1;
-        assert_eq!(s.nas_answers(NAS_APART_MS, now, &k), Some((30.0, 6.0, false)), "its spans' least, not its answer");
-        let minute = jobrt::budget::nas::Tuning { apart_s: 60, ..Default::default() };
-        let s = Store::new(None, "m6");
-        for i in 0..5 {
-            s.record(NAS_APART_MS, t0 + 60 * i, 8.0);
-        }
-        assert_eq!(
-            s.nas_answers(NAS_APART_MS, t0 + 4 * 60 + 50, &minute).map(|a| a.0),
-            Some(8.0),
-            "over its cadence: an answer 50 s back"
-        );
+        assert_eq!(s.nas_answers(t0 + 119, &all).map(|a| a.0), Some(0.125), "nas-cached-ms 0: every listing counts");
     }
 
     #[test]

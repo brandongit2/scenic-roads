@@ -84,14 +84,10 @@ pub fn target_pct(t: Option<&Target>) -> u32 {
 ///
 /// - each Mac's NAS answer time over its **floor** (`Answer`: both the Mac's own, from its live
 ///   store, carried by each beat), over the last `Tuning::span_s` while a build runs: its listing
-///   of the project's folder every 5 s on its jobs' SMB session, or, with `Tuning::apart_judges`
-///   on, its probe's while it answers, a 4 KB read past the NAS's cache on its own ssh every
-///   `Tuning::apart_s` (agentcore::agent::apart: `Answer::apart_s`; off, in shadow, the probe's
-///   figures beside the listings, `Answer::probe`); a probe or listing past its deadline, or
+///   of the project's folder every 5 s on its jobs' SMB session; a listing past its deadline, or
 ///   while the last is still stuck, counts as the deadline or the stuck call's age. A NAS's load adds
 ///   milliseconds to every Mac's answers; it doesn't multiply each floor: each Mac is ranked by
-///   its **excess** (its answer time less its floor) over the least floor among those answering
-///   the same way (listings or probes),
+///   its **excess** (its answer time less its floor) over the least floor among those answering,
 ///   and its ratio is one more than that (alone, its own answer over its floor). With two Macs or
 ///   more read, the second-highest counts: one Mac's own link (the M1's Wi-Fi, a Mac away on
 ///   Tailscale) never paces the pool alone, while a NAS slowdown, the same milliseconds on a Mac
@@ -109,11 +105,10 @@ pub fn target_pct(t: Option<&Target>) -> u32 {
 /// whole run; what its phases move comes and goes. So the answers are judged, as TCP Vegas judges
 /// its round trips, against **the pool's NAS use as measured** (`Sample::moving`: each Mac's jobs'
 /// traffic over the answers' own span, weighed as a job is, `Limits::weight`), the counted Mac's
-/// own apart where its answers are its listings on the jobs' session: its own jobs' traffic
+/// own apart, as its answers are its listings on the jobs' session: its own jobs' traffic
 /// stalls those whatever the NAS's load (on the mini, 20 Nov, in the seconds its session moved 5
 /// MB/s or more, a median of 73 ms, 1.7 ms in quiet ones), so they're judged against the others'
-/// use (`Seen::used`); its answers taken apart, judged with all the pool moves, its own too
-/// (`Seen::apart`). The ratios, each with the
+/// use (`Seen::used`). The ratios, each with the
 /// uses it was read beside, are kept for `Tuning::track_s`; those of the last `Tuning::grow_s`
 /// (the cadence) are judged against the rest at a step or more lighter and a step or more heavier
 /// than any of the cadence's. While the counted Mac's own jobs move a step or more in the cadence
@@ -125,8 +120,7 @@ pub fn target_pct(t: Option<&Target>) -> u32 {
 /// answers under it), never under it, or halved where there's none. Otherwise they are **rising** while their lower quartile
 /// is past the upper quartile of those a step lighter (the quicker quarter now slower than all but
 /// the slowest quarter then: the day's noise, a stall now and then whatever the load, passes under
-/// it); and **not the pool's** (never while the counted Mac's own jobs move a step or more, its
-/// answers apart or not) while all the pool's jobs together move under a step, or the
+/// it); and **not the pool's** (never while the counted Mac's own jobs move a step or more) while all the pool's jobs together move under a step, or the
 /// cadence's median is within the upper quartile of those a step lighter, or those a step heavier
 /// were no slower (their lower quartile within the cadence's upper). Between the two (the lower
 /// quartile past the lighter's, the median not: a cadence is some three spans, so about three
@@ -292,8 +286,7 @@ impl Default for State {
 }
 
 /// A reading with a Mac's answers (`Pace::read`): when (unix s), the pool's NAS use as measured
-/// but the counted Mac's own (all of it where its answers were taken apart: `apart`), and the
-/// counted Mac's own (`Sample::moving`, thousandths; None: none measured), the weight in use
+/// but the counted Mac's own, and the counted Mac's own (`Sample::moving`, thousandths; None: none measured), the weight in use
 /// (`Sample::in_use`), and the counted ratio (each over the least floor among those answering, so
 /// Macs' compare, and the counted one changes with the noise).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -306,10 +299,6 @@ pub struct Seen {
     #[serde(default)]
     pub held: u32,
     pub ratio: f64,
-    /// The counted Mac's answers taken apart from its jobs' session (`Answer::apart_s`): `used`
-    /// then holds its own jobs' traffic too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub apart: bool,
 }
 
 /// The cadence's answers judged against the pool's measured use (`Pace::read`, `judge`): the upper
@@ -334,23 +323,15 @@ struct Judged {
 /// against the rest at a step or more lighter and heavier than any of them; readings with no use
 /// measured never judged.
 fn judge(seen: &[Seen], t: u64, k: &Tuning) -> Judged {
-    // (Judged against readings of the latest one's source alone, probe or listing: a listing's
-    // history, its stalls among it, says nothing of a probe's cadence.)
-    let src = seen.last().is_some_and(|x| x.apart);
-    let same: Vec<Seen> = seen.iter().filter(|x| x.apart == src).copied().collect();
-    let seen = &same[..];
-    // (Answers taken apart: the counted Mac's own traffic is in `used` already, never undecidable.)
-    let measured = || {
-        seen.iter().filter_map(|x| Some((x.t, x.used?, if x.apart { 0 } else { x.own.unwrap_or(0) }, x.ratio, x.held)))
-    };
+    let measured = || seen.iter().filter_map(|x| Some((x.t, x.used?, x.own.unwrap_or(0), x.ratio, x.held)));
     let now: Vec<(u64, u32, u32, f64, u32)> = measured().filter(|x| x.0 + k.grow_s > t).collect();
     let (Some(lo), Some(hi)) = (now.iter().map(|x| x.1).min(), now.iter().map(|x| x.1).max()) else {
         return Judged::default();
     };
     let all = now.iter().map(|x| x.1.saturating_add(x.2)).max().unwrap_or(0);
     let undecided = now.iter().any(|x| x.2 >= k.step);
-    // (The counted Mac's own jobs moving a step or more, its answers apart or not: slow answers
-    // then are never judged not the pool's.)
+    // (The counted Mac's own jobs moving a step or more: slow answers then are never judged not
+    // the pool's.)
     let mover = seen.iter().any(|x| x.t + k.grow_s > t && x.used.is_some() && x.own.unwrap_or(0) >= k.step);
     // (Undecidable, the answers are judged against those a step lighter in all the pool moves, the
     // counted Mac's own too: rising with it, nothing grows. The knee: the heaviest weight in use
@@ -393,8 +374,7 @@ fn quartile(v: impl IntoIterator<Item = f64>, q: usize) -> Option<f64> {
 /// counted Mac's own (`Seen::own`), the room the next job waiting needs (`Sample::wants`), what it
 /// did
 /// (and why, where it held), the slow start's threshold after it, until when a job beside
-/// nothing is held back (`Pace::lone`; None: it isn't), and the counted Mac's probe apart's ratio,
-/// judged or in shadow (`Answer::probe`, over the least probe floor; None: no probe answer).
+/// nothing is held back (`Pace::lone`; None: it isn't).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Reading {
@@ -431,8 +411,6 @@ pub struct Reading {
     pub threshold: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lone_until: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub probe_ratio: Option<f64>,
 }
 
 /// Why a reading held the window (`Verdict::Held`): the first of `Pace::read`'s gates it failed.
@@ -484,11 +462,8 @@ impl Reading {
     /// The pacing's line in the lead's status at `now` (unix s), its window `window`: the window,
     /// its threshold, the weight in use, the use measured (all the pool's jobs', and the counted
     /// Mac's share) and the room the next job waiting needs (`Sample::wants`), the reading's ratio
-    /// (the counted Mac's, on its own ssh to the NAS and how often, or on its jobs' SMB session:
-    /// `Answer::apart_s`; against
-    /// those a step lighter, judged not the pool's, or undecidable) and disk load, its
-    /// verdict and why it held, the lone way's hold, and the counted Mac's probe apart (judged or
-    /// in shadow, `Answer::probe`, `Reading::probe_ratio`).
+    /// (the counted Mac's, on its jobs' SMB session; against those a step lighter, judged not the
+    /// pool's, or undecidable) and disk load, its verdict and why it held, and the lone way's hold.
     pub fn line(&self, window: u32, now: u64) -> String {
         let th = self.threshold.map_or(String::new(), |t| format!(" (threshold {})", pct(t)));
         let mac = self.counted.as_ref().map_or("", |c| c.mac.as_str());
@@ -506,26 +481,8 @@ impl Reading {
             (Some(b), ..) => format!(" ({b:.1}× a step lighter)"),
             (None, ..) => String::new(),
         };
-        let via = self.counted.as_ref().map_or(String::new(), |c| match c.apart_s {
-            0 => format!(" on {mac}'s jobs' SMB session"),
-            s => format!(" on {mac}'s own ssh to the NAS (every {s} s)"),
-        });
+        let via = self.counted.as_ref().map_or(String::new(), |_| format!(" on {mac}'s jobs' SMB session"));
         let ratio = self.ratio.map_or(String::new(), |x| format!(", answers{via} {x:.1}× their best{below}"));
-        // (The counted Mac's probe apart, judged or in shadow: its ratio and floor, its cadence,
-        // connections and answers past their deadline, or why it's down.)
-        let probe =
-            self.counted.as_ref().and_then(|c| c.probe.as_ref().map(|p| (c, p))).map_or(String::new(), |(c, p)| {
-                let role = if c.apart_s > 0 { "judged" } else { "in shadow" };
-                let said = match (self.probe_ratio, p.floor_ms, &p.down) {
-                    (_, _, Some(why)) => format!("down: {why}"),
-                    (Some(x), Some(f), None) => format!("{x:.1}× its best of {f:.1} ms"),
-                    _ => "no answer yet".to_string(),
-                };
-                format!(
-                    "; probe apart ({role}, every {} s, {} connections, {} past their deadline): {said}",
-                    p.every_s, p.connects, p.timeouts
-                )
-            });
         let load = self.load_pct.map_or(String::new(), |l| format!(", disks {l:.0} % busy"));
         let verdict = match self.verdict {
             Verdict::Grew => "grew".to_string(),
@@ -540,7 +497,7 @@ impl Reading {
             )
         });
         format!(
-            "NAS pacing: window {}{th}, {} in use{used}{wants}; last reading {} s ago{ratio}{load}: {verdict}{lone}{probe}",
+            "NAS pacing: window {}{th}, {} in use{used}{wants}; last reading {} s ago{ratio}{load}: {verdict}{lone}",
             pct(window),
             pct(self.in_use),
             now.saturating_sub(self.at)
@@ -552,11 +509,7 @@ impl Reading {
 /// and its floor (ms, its own: the least such mean over `Tuning::floor_s` on its link), whether it
 /// is at home (the floor's link: a Mac moved to Tailscale is another), whether its NAS calls
 /// missed their deadline lately, whether the reading is fresh (no older than its span and a
-/// beat, its floor not new on a new link: it may cut, never grow), whether it was taken apart
-/// from its jobs' SMB session (`apart_s`: the cadence of the Mac's probe on an ssh of its own to
-/// the NAS, its floor that probe's, s, when `Tuning::apart_judges`; 0: its listings on the jobs'
-/// session, which its own jobs' traffic stalls), and its probe apart as it stands, judged or in
-/// shadow (`probe`; None: off, or a Mac before task #1552).
+/// beat, its floor not new on a new link: it may cut, never grow).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Answer {
@@ -566,32 +519,6 @@ pub struct Answer {
     pub floor_ms: f64,
     pub missed: bool,
     pub fresh: bool,
-    #[serde(skip_serializing_if = "is_zero64")]
-    pub apart_s: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub probe: Option<Apart>,
-}
-
-fn is_zero64(n: &u64) -> bool {
-    *n == 0
-}
-
-/// A Mac's probe apart as it stands (agentcore::agent::apart, task #1552): its answer time and
-/// floor over the span as its listings' are read (ms; None: no answer in the span), its cadence
-/// (s), the connections it opened and the answers past their deadline since its agent started,
-/// and why it is down (None: answering).
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Apart {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ms: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub floor_ms: Option<f64>,
-    pub every_s: u64,
-    pub connects: u64,
-    pub timeouts: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub down: Option<String>,
 }
 
 impl Answer {
@@ -704,12 +631,6 @@ pub struct Tuning {
     /// How many spans of its link's history a Mac's floor needs before it counts (measured within
     /// `floor_s`): younger, its answers may cut, never grow (agentcore::agent::live).
     pub young_spans: u64,
-    /// How often each Mac's probe on its own ssh to the NAS answers (s; agentcore::agent::apart);
-    /// 0: no probe.
-    pub apart_s: u64,
-    /// Whether the window judges the probes' answers (`Answer::apart_s`); false, in shadow: they
-    /// are recorded and shown (`Answer::probe`), the window judging the jobs' session's listings.
-    pub apart_judges: bool,
 }
 
 /// How often the lead reads the pacing, by default (s).
@@ -762,9 +683,6 @@ pub const LONE_MOST_S: u64 = 8 * OWN_AGE.as_secs();
 /// The spans of its link's history a Mac's floor needs, by default: ten minutes of listings at
 /// the default span.
 pub const YOUNG_SPANS: u64 = 20;
-/// How often a Mac's probe on its own connection answers, by default (s): as often as its
-/// listings on the jobs' session.
-pub const APART_S: u64 = 5;
 
 impl Default for Tuning {
     fn default() -> Self {
@@ -782,8 +700,6 @@ impl Default for Tuning {
             restore_s: RESTORE_S,
             lone_most_s: LONE_MOST_S,
             young_spans: YOUNG_SPANS,
-            apart_s: APART_S,
-            apart_judges: false,
         }
     }
 }
@@ -793,7 +709,7 @@ pub type Knob = crate::settings::Knob<Tuning>;
 
 /// The pacing's bounds as the pool's settings (agentcore::coord::asks): each a number in its range,
 /// null its default.
-pub const KNOBS: [Knob; 15] = [
+pub const KNOBS: [Knob; 13] = [
     Knob {
         name: "nas-step",
         what: "the window's step a growth cadence, and its least; answers are judged against those this much lighter or heavier in measured use",
@@ -911,24 +827,6 @@ pub const KNOBS: [Knob; 15] = [
         get: |k| k.young_spans as f64,
         set: |k, v| k.young_spans = v as u64,
     },
-    Knob {
-        name: "nas-apart-seconds",
-        what: "each Mac's probe on its own ssh to the NAS (a 4 KB read past its cache) answers this often (0: no probe)",
-        unit: "s",
-        least: 0.0,
-        most: 60.0,
-        get: |k| k.apart_s as f64,
-        set: |k, v| k.apart_s = v as u64,
-    },
-    Knob {
-        name: "nas-apart-judges",
-        what: "1: the window judges the probes' answers apart from the jobs' SMB session; 0 (in shadow): they're recorded and shown, the window judges the jobs' session's listings",
-        unit: "",
-        least: 0.0,
-        most: 1.0,
-        get: |k| f64::from(u8::from(k.apart_judges)),
-        set: |k, v| k.apart_judges = v >= 0.5,
-    },
 ];
 
 impl Tuning {
@@ -1002,37 +900,16 @@ impl Pace {
                 None => each.push(a),
             }
         }
-        // (Each over the least floor among the answers of its own source, probe or listing: a
-        // listing's 2 ms never divides a probe's excess.)
-        let least_of = |apart: bool| {
-            each.iter()
-                .filter(|a| a.floor_ms > 0.0 && (a.apart_s > 0) == apart)
-                .map(|a| a.floor_ms)
-                .fold(f64::INFINITY, f64::min)
-        };
-        let (least_listed, least_apart) = (least_of(false), least_of(true));
-        let ratio_of = |a: &Answer| a.ratio(if a.apart_s > 0 { least_apart } else { least_listed });
+        let least = each.iter().filter(|a| a.floor_ms > 0.0).map(|a| a.floor_ms).fold(f64::INFINITY, f64::min);
+        let ratio_of = |a: &Answer| a.ratio(least);
         each.sort_by(|a, b| ratio_of(b).total_cmp(&ratio_of(a)));
         // (A Mac at home missing its deadlines: past the knee whatever its rank.)
         let home_missed = each.iter().find(|a| a.home && a.missed).copied();
         let counted = home_missed.or(each.get(usize::from(each.len() >= 2)).copied()).cloned();
         let ratio = counted.as_ref().map(ratio_of);
-        // (The counted Mac's probe apart, judged or in shadow: over the least probe floor among
-        // the Macs' probes.)
-        let probe_least = s
-            .answers
-            .iter()
-            .filter_map(|a| a.probe.as_ref()?.floor_ms.filter(|f| *f > 0.0))
-            .fold(f64::INFINITY, f64::min);
-        let probe_ratio = counted.as_ref().and_then(|c| {
-            let p = c.probe.as_ref()?;
-            Some((1.0 + (p.ms? - p.floor_ms?).max(0.0) / probe_least).min(RATIO_MOST))
-        });
         let fresh = !s.blind && each.iter().all(|a| a.fresh);
         // (The pool's use the answers are judged beside: what the Macs' jobs move on the NAS as
-        // measured, the counted Mac's own apart; judged with the rest where its answers were taken
-        // apart from its jobs' session, as its jobs' traffic doesn't stall them.)
-        let apart = counted.as_ref().is_some_and(|c| c.apart_s > 0);
+        // measured, the counted Mac's own apart.)
         let is_own = |m: &str| counted.as_ref().is_some_and(|c| c.mac == m);
         let of = |own: bool| {
             (!s.moving.is_empty())
@@ -1069,8 +946,7 @@ impl Pace {
         self.prev_in_use = s.in_use;
         let seen = &mut self.st.seen;
         if let Some(r) = ratio.filter(|_| !missed_outside) {
-            let judged = if apart { used.map(|u| u.saturating_add(own.unwrap_or(0))) } else { used };
-            seen.push(Seen { t, used: judged, own, held: s.in_use, ratio: r, apart });
+            seen.push(Seen { t, used, own, held: s.in_use, ratio: r });
         }
         seen.retain(|x| x.t + k.track_s > t);
         let j = judge(seen, t, k);
@@ -1100,7 +976,7 @@ impl Pace {
         let disks = busiest.zip(self.load).map(|(b, l)| b.max(l));
         let near = disks.is_some_and(|l| l + step / 10.0 > f64::from(s.pct));
         let outside = j.outside && j.done && disks.is_some() && !near;
-        let span = seen.iter().filter(|x| x.t + k.span_s > t && x.apart == apart).map(|x| x.ratio);
+        let span = seen.iter().filter(|x| x.t + k.span_s > t).map(|x| x.ratio);
         let knee = !outside && (ratio.is_some_and(|r| r > k.slow) || quartile(span, 1).is_some_and(|q| q > k.slow));
         // (Room for a job of weight `w`: the disks' busy share smoothed and its weight, a share of
         // the NAS as probed, within the target (a reading at the target or over is congested); the
@@ -1247,7 +1123,6 @@ impl Pace {
             verdict,
             threshold,
             lone_until,
-            probe_ratio,
         });
         verdict
     }
@@ -1805,7 +1680,7 @@ mod tests {
 
     /// A Mac's answers: `ms` over its floor `floor`, at home, fresh.
     fn ans(mac: &str, ms: f64, floor: f64) -> Answer {
-        Answer { mac: mac.into(), home: true, ms, floor_ms: floor, missed: false, fresh: true, apart_s: 0, probe: None }
+        Answer { mac: mac.into(), home: true, ms, floor_ms: floor, missed: false, fresh: true }
     }
 
     /// The disks quiet: 2 % busy.
@@ -2194,159 +2069,6 @@ mod tests {
         }
         assert!(!v[30..].contains(&Verdict::Grew) && !v.contains(&Verdict::Cut), "{v:?}");
         assert_eq!(p.last.as_ref().unwrap().verdict, Verdict::Held(Hold::Slow));
-    }
-
-    /// Task #1552: the same mini, its answers taken apart from its jobs' session (its probe's own
-    /// ssh, `Answer::apart_s`): its own jobs' traffic is the pool's like any Mac's, so answers
-    /// rising with it are judged the pool's and halve the window (not back to the knee alone),
-    /// never undecidable; the status line says which connection answered. Undone (the answers on
-    /// the jobs' session), the case above. And slow answers apart while its own jobs move a step
-    /// or more are never judged not the pool's: held at the knee, never grown past it.
-    #[test]
-    fn answers_taken_apart_judge_the_answering_macs_own_jobs() {
-        let mini = |ms| [Answer { apart_s: 5, ..ans("m6", ms, 2.0) }];
-        let (mut p, mut t) = (Pace::default(), 0);
-        let mut v = Vec::new();
-        for i in 0..90 {
-            t += READ_EVERY_S;
-            let (ms, moving) = if i < 30 { (2.0, 30) } else { (40.0, 300) };
-            let moving = [("m6".to_string(), moving)];
-            v.push(sample(&mut p, t, &mini(ms), &[39.0], 300, &moving, Some(100)));
-        }
-        let cut = v.iter().position(|v| *v == Verdict::Cut).expect("cut on its own jobs' load");
-        assert!(cut >= 30, "{v:?}");
-        assert!(p.window() <= 150, "halved, not back to the knee: {}", p.window());
-        assert!(!v[30..].contains(&Verdict::Grew), "{v:?}");
-        let r = p.last.as_ref().unwrap();
-        assert!(!r.undecided && r.own == Some(300) && r.used == Some(0), "{r:?}");
-        assert!(p.st.seen.last().is_some_and(|x| x.apart && x.used == Some(300)), "judged with the pool's");
-        let line = r.line(p.window(), t);
-        assert!(line.contains("30 % moving (30 % of it m6's)"), "{line}");
-        assert!(line.contains("answers on m6's own ssh to the NAS (every 5 s)"), "{line}");
-        assert!(!line.contains("undecidable"), "{line}");
-        // (Slow from outside with nothing moving, then its own jobs moving 100 as slow: no
-        // slower, but never judged not the pool's, so never grown past the knee.)
-        let (mut p, mut t) = (Pace::default(), 0);
-        let mut v = Vec::new();
-        for i in 0..60 {
-            t += READ_EVERY_S;
-            let moving = [("m6".to_string(), if i < 30 { 0 } else { 100 })];
-            v.push(sample(&mut p, t, &mini(40.0), &[39.0], 100, &moving, Some(100)));
-        }
-        assert!(!v[30..].contains(&Verdict::Grew), "{v:?}");
-        let r = p.last.as_ref().unwrap();
-        assert!(!r.outside && r.verdict == Verdict::Held(Hold::Slow), "{r:?}");
-        // (On the jobs' session: undecidable, and said so.)
-        let (mut p, mut t) = (Pace::default(), 0);
-        for i in 0..40 {
-            t += READ_EVERY_S;
-            let moving = [("m6".to_string(), if i < 30 { 30 } else { 300 })];
-            sample(&mut p, t, &[ans("m6", if i < 30 { 2.0 } else { 40.0 }, 2.0)], &[39.0], 300, &moving, Some(100));
-        }
-        let r = p.last.as_ref().unwrap();
-        assert!(r.undecided, "{r:?}");
-        assert!(r.line(p.window(), t).contains("answers on m6's jobs' SMB session"), "{}", r.line(p.window(), t));
-    }
-
-    /// Task #1552's review (B1): a probe's excess is over the least probe floor, never a listing's:
-    /// the mini's probe at 10 ms (floor 6) is 1.67 times its best beside the M4's listings (floor 2
-    /// ms), not 3.0; at 31.7 ms, 5.3, not 13.9.
-    #[test]
-    fn a_probes_ratio_is_over_the_least_probe_floor() {
-        for (ms, want) in [(10.0, 1.0 + 4.0 / 6.0), (31.7, 1.0 + 25.7 / 6.0)] {
-            let answers = [
-                Answer { apart_s: 5, ..ans("m6", ms, 6.0) },
-                ans("m4", 2.0, 2.0),
-                // (The highest, so the mini's counts.)
-                ans("m1", 80.0, 2.0),
-            ];
-            let mut p = Pace::default();
-            sample(&mut p, 10, &answers, &QUIET, 50, &jobs(0), None);
-            let r = p.last.as_ref().unwrap();
-            assert_eq!(r.counted.as_ref().map(|c| c.mac.as_str()), Some("m6"));
-            assert!((r.ratio.unwrap() - want).abs() < 1e-9, "{ms} ms: {:?} against {want}", r.ratio);
-        }
-    }
-
-    /// Task #1552's review (B1): the answers are judged against readings of their own source. Five
-    /// minutes of stalled listings (20 times their best at a use of 30), then the mini's probe at
-    /// a use of 30 (1.2 times) and at 300 (10 times): judged against the probe's own lighter
-    /// readings, rising, cut; against the listings' (all 20), it would hold as slow, never cut.
-    #[test]
-    fn the_answers_are_judged_against_their_own_sources_readings() {
-        let k = Tuning { apart_judges: true, ..Tuning::default() };
-        let (mut p, mut t) = (Pace::default(), 0);
-        let mut v = Vec::new();
-        for i in 0..72 {
-            t += READ_EVERY_S;
-            let (a, used) = match i {
-                0..30 => (ans("m6", 40.0, 2.0), 30),
-                30..48 => (Answer { apart_s: 5, ..ans("m6", 7.2, 6.0) }, 30),
-                _ => (Answer { apart_s: 5, ..ans("m6", 60.0, 6.0) }, 300),
-            };
-            let moving = [("m6".to_string(), used)];
-            let s = Sample {
-                t,
-                answers: &[a],
-                blind: false,
-                busy: Some(&QUIET),
-                pct: 85,
-                in_use: 300,
-                moving: &moving,
-                wants: Some(100),
-            };
-            v.push(p.read(&s, &k));
-        }
-        assert!(v[48..].contains(&Verdict::Cut), "{v:?}");
-    }
-
-    /// Task #1552's re-review: the knee's span holds the readings of the latest one's source
-    /// alone. The mini's listings stalled (20 times their best) for a span, then its probe at 1.2
-    /// times: under the knee, never held there by the listings' lower quartile.
-    #[test]
-    fn the_knees_span_is_of_the_answers_own_source() {
-        let (mut p, mut t) = (Pace::default(), 0);
-        for _ in 0..4 {
-            t += 2;
-            sample(&mut p, t, &[ans("m6", 40.0, 2.0)], &QUIET, 30, &jobs(30), Some(10));
-        }
-        t += 2;
-        let v = sample(&mut p, t, &[Answer { apart_s: 5, ..ans("m6", 7.2, 6.0) }], &QUIET, 30, &jobs(30), Some(10));
-        let r = p.last.as_ref().unwrap();
-        assert!((r.ratio.unwrap() - 1.2).abs() < 1e-9, "{r:?}");
-        assert_ne!(v, Verdict::Held(Hold::Slow), "{r:?}");
-    }
-
-    /// Task #1552: in shadow (`nas-apart-judges` off, the answers on the jobs' session, the probe's
-    /// figures beside them), the window does as it does without a probe: the same verdicts and
-    /// windows, reading by reading; the probe's ratio said.
-    #[test]
-    fn a_probe_in_shadow_changes_nothing_judged() {
-        let run = |probe: bool| {
-            let (mut p, mut t) = (Pace::default(), 0);
-            let mut v = Vec::new();
-            for i in 0..90 {
-                t += READ_EVERY_S;
-                let ms = if i < 30 { 2.0 } else { 40.0 };
-                let shadow =
-                    Apart { ms: Some(6.0 + f64::from(i)), floor_ms: Some(6.0), every_s: 5, ..Default::default() };
-                let a = Answer { probe: probe.then_some(shadow), ..ans("m6", ms, 2.0) };
-                let moving = [("m6".to_string(), if i < 30 { 30 } else { 300 })];
-                v.push((sample(&mut p, t, &[a], &[39.0], 300, &moving, Some(100)), p.window()));
-            }
-            (v, p.last.unwrap())
-        };
-        let ((with, r), (without, _)) = (run(true), run(false));
-        assert_eq!(with, without);
-        assert_eq!(r.probe_ratio, Some(1.0 + 89.0 / 6.0));
-        let line = r.line(300, r.at);
-        assert!(
-            line.contains(
-                "; probe apart (in shadow, every 5 s, 0 connections, 0 past their deadline): 15.8× its best of 6.0 ms"
-            ),
-            "{line}"
-        );
-        assert!(line.contains("answers on m6's jobs' SMB session"), "{line}");
     }
 
     /// Task #1506's review: no dead band between rising and not the pool's left a cadence a hair
@@ -3355,6 +3077,29 @@ mod tests {
         }
     }
 
+    /// Task #1603: a setting the lead still keeps for a knob no longer here (the probe apart's
+    /// `nas-apart-seconds` and `nas-apart-judges`) is read past: the settings read whole, the
+    /// knobs still here as set, and the name taken by no knob, so a new ask of it is refused.
+    #[test]
+    fn a_setting_kept_for_a_removed_knob_is_read_past() {
+        let kept = serde_json::json!({
+            "gen": 7,
+            "values": {
+                "nas-apart-seconds": { "value": 0, "by": "the build page", "at": 1 },
+                "nas-apart-judges": { "value": 1, "by": "the build page", "at": 2 },
+                "nas-step": { "value": 20, "by": "the build page", "at": 3 },
+            }
+        });
+        let s: crate::settings::Settings = serde_json::from_value(kept).unwrap();
+        assert_eq!(s.gen, 7);
+        assert_eq!(s.nas_pace(), Tuning { step: 20, ..Tuning::default() });
+        for n in ["nas-apart-seconds", "nas-apart-judges"] {
+            assert!(crate::settings::bound(n).is_none(), "{n}");
+            let ask = crate::settings::SettingAsk { name: n.into(), value: 1.into(), by: "x".into(), at: 4 };
+            assert!(ask.check().is_err(), "{n}");
+        }
+    }
+
     /// The simulated NAS: its answer time over its best as its true load grows (`rho`, a share of
     /// what it can take): flat at first, steep near the whole, and past it the cliff (on 4 Oct,
     /// processes on two Macs in uninterruptible waits): a hundred times, its listings past their
@@ -3528,16 +3273,8 @@ mod tests {
                         let sends = !self.asks_only || !holds || said[i].as_ref().is_none_or(|s| s.0 + 120 <= t);
                         if sends {
                             let missed = pr.iter().any(|x| x.2);
-                            let a = Answer {
-                                mac: m.name.into(),
-                                home: m.home,
-                                ms,
-                                floor_ms: floor,
-                                missed,
-                                fresh: true,
-                                apart_s: 0,
-                                probe: None,
-                            };
+                            let a =
+                                Answer { mac: m.name.into(), home: m.home, ms, floor_ms: floor, missed, fresh: true };
                             said[i] = Some((t, a));
                         }
                     }
@@ -3867,31 +3604,6 @@ mod tests {
         own_step: usize,
     }
 
-    /// A disk share's tenth (0 to 10).
-    fn disk_bin(pct: f64) -> usize {
-        ((pct / 10.0).floor().max(0.0) as usize).min(10)
-    }
-
-    /// The NAS's answer to each Mac (`MACS`' order) at each tenth of the disks' busy share, without
-    /// its own session's stalls (task #1552): the median of its answers recorded there while its
-    /// own jobs moved under a step (ms; None: none recorded), as a probe apart reads the NAS's load and not the
-    /// Mac's own traffic (on the mini, 20 Nov: its reads on its own ssh followed the disks' load,
-    /// a rank correlation of 0.70 over 29 half minutes, while its listings on the jobs' session
-    /// took a median of 73 ms in the seconds its jobs moved 5 MB/s or more, 1.7 ms in quiet ones).
-    fn calm_ms(rows: &[Row]) -> [[Option<f64>; 11]; 3] {
-        let mut by: [[Vec<f64>; 11]; 3] = Default::default();
-        for r in rows {
-            for (i, m) in r.macs.iter().enumerate() {
-                if let (Some(ms), Some(o)) = (m.0, m.1) {
-                    if o < STEP {
-                        by[i][disk_bin(r.disk)].push(ms);
-                    }
-                }
-            }
-        }
-        by.map(|b| b.map(|v| quartile(v, 2)))
-    }
-
     /// Unix s of 19 Nov 2026 at `h:m` UTC (`h` past 23: 20 Nov's).
     fn nov19(h: u64, m: u64) -> u64 {
         1_795_046_400 + h * 3600 + m * 60
@@ -3915,15 +3627,11 @@ mod tests {
     /// without (`simulated`), so the noise is the readings' and the slowing past it the jobs'.
     /// Each Mac answering as recorded, its floor store::aimd::NAS_LEAST (the least of each over
     /// the readings: the header's), at home and fresh, missing its deadlines at the cliff or where
-    /// the lead read a Mac missing them; `apart`, its answers taken apart from its jobs' session
-    /// (task #1552, `Answer::apart_s`), and where a Mac's own jobs moved a step or more, its
-    /// answer not its recorded one (its own session's stalls among it, which its probe apart
-    /// doesn't have) but the NAS's at that disk load (`calm_ms`).
-    fn replay(w: u32, admit: bool, on: &str, apart: bool) -> Replayed {
+    /// the lead read a Mac missing them.
+    fn replay(w: u32, admit: bool, on: &str) -> Replayed {
         let k = Tuning::default();
         let rows = recorded();
         let (per, times) = (disk_per_use(&rows), jobs_19nov());
-        let calm = calm_ms(&rows);
         let floor = store::aimd::NAS_LEAST.as_secs_f64() * 1000.0;
         let mut p = Pace::default();
         let mut running: Vec<u64> = Vec::new();
@@ -3947,18 +3655,9 @@ mod tests {
             let answers: Vec<Answer> = MACS
                 .iter()
                 .zip(&r.macs)
-                .zip(&calm)
-                .filter_map(|((mac, m), calm)| {
-                    let ms = match m.1 {
-                        Some(o) if apart && o >= STEP => calm[disk_bin(r.disk)].unwrap_or(m.0?),
-                        _ => m.0?,
-                    };
-                    let x = (1.0 + (ms - floor).max(0.0) / floor) * slowing;
-                    Some(Answer {
-                        missed,
-                        apart_s: if apart { APART_S } else { 0 },
-                        ..ans(mac, floor * x.min(RATIO_MOST), floor)
-                    })
+                .filter_map(|(mac, m)| {
+                    let x = (1.0 + (m.0? - floor).max(0.0) / floor) * slowing;
+                    Some(Answer { missed, ..ans(mac, floor * x.min(RATIO_MOST), floor) })
                 })
                 .collect();
             let mut moving: Vec<(String, u32)> =
@@ -4034,10 +3733,7 @@ mod tests {
     /// not answering or on the mini (whose answers counted in most of the readings, its own jobs'
     /// then), never grow past the knee where the jobs let go slowed the answers past it on their
     /// own, and never hold the NAS at the model's cliff longer than a span's readings (its
-    /// answers missing their deadlines within it, which cuts). Task #1552: with every Mac's
-    /// answers taken apart (`replay`'s `apart`), none undecidable, the readings as they were at
-    /// the window's floor no more often than with them on the jobs' session, and the mini's cases
-    /// held to the same bounds. Printed:
+    /// answers missing their deadlines within it, which cuts). Printed:
     /// the window every half hour, the cuts and why, the jobs started, the growths past the knee,
     /// the readings at the target and at the cliff, those the jobs alone slowed past the knee, as
     /// `replay` has them, and the windows as recorded (#1417's rule to 19 Nov 23:06Z,
@@ -4086,7 +3782,7 @@ mod tests {
             rows.iter().filter(|r| r.window <= STEP).count(),
             rows.len()
         );
-        let r = replay(STEP, false, "jobs", false);
+        let r = replay(STEP, false, "jobs");
         say("the readings as they were", &r);
         let late: Vec<u32> = r.windows.iter().filter(|x| x.0 >= nov19(32, 15)).map(|x| x.1).collect();
         let cuts = r.cuts.iter().filter(|c| c.0 >= nov19(32, 15)).count();
@@ -4102,25 +3798,11 @@ mod tests {
             r.cuts.iter().map(|c| hms(c.0)).collect::<Vec<_>>()
         );
         assert!(!r.cuts.iter().any(|c| (nov19(24, 5)..nov19(24, 8)).contains(&c.0)), "{:?}", r.cuts);
-        // (Task #1552: the answers taken apart from the jobs' session.)
-        let a = replay(STEP, false, "jobs", true);
-        say("the readings as they were, the answers apart", &a);
-        let floor = |r: &Replayed| r.windows.iter().filter(|x| x.1 <= STEP).count();
-        assert_eq!(a.undecided, 0, "every Mac's answers apart: none undecidable");
-        assert!(floor(&a) <= floor(&r), "at the floor {} readings, against {}", floor(&a), floor(&r));
-        for (w, on, apart) in [
-            (100, "jobs", false),
-            (250, "jobs", false),
-            (100, "m6", false),
-            (250, "m6", false),
-            (100, "m6", true),
-            (250, "m6", true),
-        ] {
-            let r = replay(w, true, on, apart);
-            let name = format!("jobs of {w} on {on}{}", if apart { ", the answers apart" } else { "" });
+        for (w, on) in [(100, "jobs"), (250, "jobs"), (100, "m6"), (250, "m6")] {
+            let r = replay(w, true, on);
+            let name = format!("jobs of {w} on {on}");
             say(&name, &r);
             assert!(r.started > 0);
-            assert!(!apart || r.undecided == 0, "{name}: {} readings undecidable", r.undecided);
             assert_eq!(r.on_the_pool.iter().map(|t| hms(*t)).collect::<Vec<_>>(), Vec::<String>::new(), "{name}");
             let span = (SPAN_S / READ_EVERY_S) as usize;
             assert!(r.longest <= span, "{name}: {} readings in a row at the cliff", r.longest);

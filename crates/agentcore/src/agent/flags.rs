@@ -95,12 +95,6 @@
 //!   A flag per step and side: how many targets, the one off the most with both peaks, and the
 //!   Mac of its run. Flagged until its cost version moves (its costs then of another way) or
 //!   those targets run again alike.
-//! - **NAS apart** (`nas-apart`): a Mac answering the lead's pacing whose probe on its own ssh to
-//!   the NAS is down (crate::coord::Capacity::nas_apart's `down`, crate::agent::apart), with why
-//!   (its key's agent not answering among the causes): its probe's figures are missing, and with
-//!   the pool's `nas-apart-judges` on its answers are its listings on its jobs' SMB session,
-//!   undecidable while its own jobs move (docs/pool.md §7.7). Flagged until the probe answers
-//!   again, or the pool's `nas-apart-seconds` is set to 0 (off: no flag).
 //! - **Away** (`away`): a member holding its jobs' leases while the lead hasn't heard from it for
 //!   `held::AWAY_S` (2 min) or more (`Status::away`, crate::coord::Coordinator::away): "m1: 2 jobs
 //!   held, not heard from since 14:02 (25 min)", their targets granted to no other Mac. Flagged
@@ -119,7 +113,7 @@ use super::{Status, Waiting};
 use serde::{Deserialize, Serialize};
 
 /// A flag: its kind ("idle", "stuck", "slow", "stale", "repeat", "refused", "too-big", "away",
-/// "cost-version", "nas-apart"), the Mac it's about and what it says.
+/// "cost-version"), the Mac it's about and what it says.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     pub kind: String,
@@ -228,7 +222,6 @@ pub fn of(
     v.extend(refused(st, now));
     v.extend(too_big(st));
     v.extend(not_raised(st));
-    v.extend(apart(st));
     v.extend(away(st, now));
     v
 }
@@ -263,25 +256,6 @@ fn clock(t: u64) -> String {
         return format!("@{t}");
     }
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
-}
-
-/// The NAS-apart flags (the module's doc): a Mac answering the NAS's pacing whose probe on its own
-/// ssh is down (crate::coord::Capacity::nas_apart's `down`).
-pub fn apart(st: &Status) -> Vec<Flag> {
-    st.capacity
-        .iter()
-        .filter_map(|(n, c)| {
-            let why = c.nas_apart.as_ref()?.down.as_deref().filter(|_| c.nas_ms.is_some())?;
-            let mac = crate::paces::mac_of(n);
-            Some(Flag {
-                kind: "nas-apart".into(),
-                mac: mac.to_string(),
-                said: format!(
-                    "{mac}'s probe on its own ssh to the NAS is down ({why}): its figures are missing, and with nas-apart-judges on its answers are its listings on its jobs' SMB session, undecidable while its own jobs move a step or more"
-                ),
-            })
-        })
-        .collect()
 }
 
 /// The cost-version flags (the module's doc): one per step and side of `Status::not_raised`.
@@ -748,26 +722,6 @@ mod tests {
         let f = idle(crate::agent::seam::for_tests(), &st, &own);
         assert_eq!((f.len(), f[0].mac.as_str()), (1, "mini"), "{f:?}");
         assert!(f[0].said.contains("cores: 0 of 8 left"), "{}", f[0].said);
-    }
-
-    /// Task #1552: a Mac answering whose probe apart is down is flagged with why; one whose probe
-    /// answers, is off, or a Mac not answering at all isn't.
-    #[test]
-    fn a_mac_whose_probe_apart_is_down_is_flagged() {
-        use crate::coord::Capacity;
-        use jobrt::budget::nas::Apart;
-        let mut st = lead();
-        let gone = || Some(Apart { every_s: 5, down: Some("its connection ended".into()), ..Default::default() });
-        let down = Capacity { nas_ms: Some(80.0), nas_apart: gone(), ..Default::default() };
-        let probe = Some(Apart { ms: Some(12.0), floor_ms: Some(6.0), every_s: 5, ..Default::default() });
-        let answering = Capacity { nas_ms: Some(12.0), nas_apart: probe, ..Default::default() };
-        let quiet = Capacity { nas_apart: gone(), ..Default::default() };
-        st.capacity = vec![("m6".into(), down), ("m4".into(), answering), ("m1".into(), quiet)];
-        let f = apart(&st);
-        assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!((f[0].kind.as_str(), f[0].mac.as_str()), ("nas-apart", "m6"));
-        assert!(f[0].said.contains("down (its connection ended)"), "{}", f[0].said);
-        assert!(of(crate::agent::seam::for_tests(), &st, &[], &[], 3.0, 0).iter().any(|f| f.kind == "nas-apart"));
     }
 
     /// Task #1367: a Mac offered no job says why from the plan's waits, with no room figure: the

@@ -1733,7 +1733,7 @@ the id with the clicked point. A reader takes version 8 only.
     `{member, host, app, beat, leads, addresses, reach, members, conds: {home, ac,
     battery, held}}` (with brokers on, `broker: {urls, https, pages}`).
   - Switches: none is a file. `placement` (§7.2: jobs get `SCENIC_OFFER_AHEAD=1`, task offers
-    carry `ahead`), `nas-budget`, `nas-target`, the NAS pacing's bounds (`nas-step` … `nas-apart-judges`,
+    carry `ahead`), `nas-budget`, `nas-target`, the NAS pacing's bounds (`nas-step` … `nas-track-minutes`,
     docs/pool.md §7.7), the needs model's (`needs-work-pct` … `needs-relearn`, docs/pool.md §7.7, What
     a step needs), the failures' backoff (`backoff-start-hours`, `backoff-ceiling-hours`,
     `own-retry-start-minutes`, `own-retry-ceiling-hours`, `step-brake-jobs`, `step-brake-minutes`,
