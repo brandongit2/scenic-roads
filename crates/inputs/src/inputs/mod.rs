@@ -254,15 +254,13 @@ impl Todo {
         self.dir.join(name).write_whole(bytes)
     }
 
-    /// File `name` of the folder removed, its lease checked first; gone already is no error.
+    /// File `name` of the folder removed, its lease checked first: gone already is no error, and
+    /// one another SMB session holds open (a Mac that left the network with it open) is renamed
+    /// aside or left, said on stderr, never the run's failure (store::whole::remove_or_aside).
     pub fn remove(&self, name: &str) -> Result<()> {
         self.ours()?;
-        match self.dir.join(name).remove_file() {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(e).with_context(|| format!("remove {}", self.dir.join(name).display()))
-            }
-            _ => Ok(()),
-        }
+        let p = self.dir.join(name);
+        p.remove_or_aside().with_context(|| format!("remove {}", p.display()))
     }
 }
 

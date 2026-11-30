@@ -919,6 +919,15 @@ impl NasPath {
         Ok(())
     }
 
+    /// Removes the file, gone already no error; one another SMB session holds open renamed aside
+    /// instead, or left (crate::whole::remove_or_aside). One `Deletes`.
+    pub fn remove_or_aside(&self) -> io::Result<()> {
+        let _w = crate::waits::nas();
+        self.change("remove", &[], |p| crate::whole::remove_or_aside(&p.full()))?;
+        nasio::add(Count::Deletes, 1);
+        Ok(())
+    }
+
     /// Removes the empty folder (`std::fs::remove_dir`). One `Deletes`.
     pub fn remove_dir(&self) -> io::Result<()> {
         let _w = crate::waits::nas();

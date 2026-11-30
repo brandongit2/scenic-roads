@@ -68,6 +68,35 @@ pub fn rename_or_aside(from: &Path, to: &Path) -> std::io::Result<Option<PathBuf
     )
 }
 
+/// Removes file `path`, gone already no error. On the NAS's SMB share a file another session holds
+/// open can't be removed for as long as it's held (EBUSY: the server may hold one for hours after
+/// the Mac that opened it left), but can be renamed: then it's renamed aside (`aside_name`), the
+/// folder's sweeps removing the aside once it's a day old (`sweep_hourly`), and when that rename
+/// is busy too it's left where it is, said on stderr. Any other error is the call's.
+pub fn remove_or_aside(path: &Path) -> std::io::Result<()> {
+    remove_aside_with(path, &|p| std::fs::remove_file(p), &|a, b| std::fs::rename(a, b))
+}
+
+/// `remove_or_aside` with its removal and rename given.
+fn remove_aside_with(path: &Path, remove: &dyn Fn(&Path) -> std::io::Result<()>, raw: Rename) -> std::io::Result<()> {
+    match remove(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => return r,
+    }
+    let aside = aside_name(path);
+    match raw(path, &aside) {
+        Ok(()) => eprintln!("whole: remove {} busy: renamed aside", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+            note_stuck(path);
+            eprintln!("whole: remove {} busy, its rename aside too: left", path.display());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// The asides not removed yet, at most this many remembered (the oldest forgotten; a listing finds
 /// them again).
 const ASIDES_KEPT: usize = 16;
@@ -582,6 +611,43 @@ mod tests {
         assert!(aside_with(&gone, &d.path().join("x.json"), &|f, t| std::fs::rename(f, t), &raw, &remove, &asides, t0)
             .is_err());
         assert!(!d.path().join("x.json").exists());
+    }
+
+    /// Task #1593 review: a remove of a file another SMB session holds open (EBUSY, a Mac gone from
+    /// the network with it open) renames it aside, or, that rename busy too, leaves it: never the
+    /// caller's error. Gone already is none either; another error is.
+    #[test]
+    fn a_remove_of_a_held_file_renames_it_aside_or_leaves_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("fr.jsonl");
+        let busy = |_: &Path| -> std::io::Result<()> { Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy)) };
+        let rename = |a: &Path, b: &Path| std::fs::rename(a, b);
+        let busy2 = |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::ResourceBusy.into()) };
+        let names = || -> Vec<String> {
+            let mut v: Vec<String> =
+                std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        std::fs::write(&p, b"old").unwrap();
+        // (Held: renamed aside, its name gone.)
+        remove_aside_with(&p, &busy, &rename).unwrap();
+        let left = names();
+        assert!(
+            !p.exists() && left.len() == 1 && left[0].starts_with("fr.jsonl.") && swept_hourly(&left[0], false),
+            "{left:?}"
+        );
+        // (Held, its rename busy too: left where it is.)
+        std::fs::write(&p, b"old").unwrap();
+        remove_aside_with(&p, &busy, &busy2).unwrap();
+        assert!(p.exists());
+        // (Not held: removed; gone already: no error.)
+        remove_aside_with(&p, &|p| std::fs::remove_file(p), &rename).unwrap();
+        assert!(!p.exists());
+        remove_aside_with(&p, &|p| std::fs::remove_file(p), &rename).unwrap();
+        // (Another error: the caller's.)
+        let denied = |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::PermissionDenied.into()) };
+        assert_eq!(remove_aside_with(&p, &denied, &rename).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     /// A read retries a busy file, waits out a missing one while an aside of it exists, then reads
