@@ -1,4 +1,4 @@
-68b23234b373b4873baae4d88e08f73aca2e2d07
+96bd8693749b6e8123f6a6dad48b150e01108184
 # The first line names the floor, a commit on origin's main (its full id); publish.sh --rollback refuses to go to
 # a version whose commit doesn't contain it (tools/app/lib.zsh rollback_ok): an app from before it
 # can't run the pool safely beside this one's NAS state. Raise it, with the reason here, once the
