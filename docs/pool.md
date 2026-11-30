@@ -1622,9 +1622,10 @@ the named NAS writers' leases; `names-todo` and `timetables-todo` are on them. *
   end, `own_cold_waits`, which leaves a portable job to whichever Mac fits it), one job of the step
   in the pool at a time (`own_open`), and the NAS budget (`own_nas_fits`: a member's by the members'
   rule at its own measured rates). It goes to the first Mac asking whose room fits it, the lead
-  among them; a lead whose room can't fit it no longer holds the pool's only chance at it (21 Nov:
-  `names-todo` 4.4 GB short on the mini with the M4 idle). Placement's finish-soonest (§7.2)
-  doesn't weigh own jobs; with step 4.
+  among them; a lead whose room can't fit it doesn't hold the pool's only chance at it. A portable
+  job with no figure at all (its step never measured in any way) goes only to a Mac holding no job,
+  as any such cold start, and no Mac drains for it: it waits at most until the offered work ends.
+  Placement's finish-soonest (§7.2) doesn't weigh own jobs; planned with step 4.
 - Its hand-off is any member's (§7.3): the merge checks the lease's targets and the write-set.
 - **Mixed versions:** a member's ask names the steps it runs (`Ask::can`: the offered steps and
   `every::PORTABLE`, `Agent::member_grants`), and only a step it names is offered to it; an agent
@@ -1683,6 +1684,13 @@ stays the lead's: it sends the lead's cached answers where the NAS lacks them.
 
 - **One writer per NAS file** (§2, principle 3): the records as ever; `todo/` by its lease; the
   answers by theirs. Nothing else moves outside the records.
+- **A holder suspended between its check and its write:** a job stopped (its Mac asleep, say)
+  after `Lease::ours` and before its rename lands that one file after its lease lapsed, perhaps
+  over a newer holder's. Each write is whole (a rename), so the worst is one stale file in
+  `todo/` until the next run writes it again.
+- **A held stale list:** a list another SMB session holds open (a Mac that left the network) can't
+  be removed; `Todo::remove` renames it aside, or leaves it, said on stderr, and the run goes on
+  (`store::whole::remove_or_aside`).
 - **The map log:** map updates stay the lead's; `names-todo` reads the map through the lead.
 - **GC:** nothing new to remove: the moved steps' outputs are record names as before, and the to-do
   lists are no records. Carried resume logs as ever (§7.2, Resuming).
@@ -1692,8 +1700,10 @@ stays the lead's: it sends the lead's cached answers where the NAS lacks them.
 - **Memory on members:** a target's measured peaks and floors hold on any Mac (§7.7). The needs of
   6–21 Nov, by the leases and the lead's status: `names-todo` 9.1–9.3 GB (and 7.1 GB of disk),
   `marks` 5.8 GB, `inputs` and `roadunits` 4.6 GB, `items` and the heritage chain 3.9–4.0 GB, `rail`
-  3.7 GB. The M4 (48 GB) fits each; the M1 (16 GB) gets one only when its own room fits, as any
-  job. The memory guard covers them as pool jobs.
+  3.7 GB. The pool is the mini (32 GB, the lead) and the M1 (16 GB). The mini fits each; the M1
+  fits the smaller ones beside a job or two, but `names-todo`'s 9.3 GB only with nearly all its
+  room free. Either gets one only when its own room fits, as any job. The memory guard covers them
+  as pool jobs.
 - **Caches on a cold member:** the heritage chain's 11 GB clip is made from about a fifth of the
   filtered planet, read from the NAS; the cache preference keeps it where it is unless another Mac
   still finishes sooner.

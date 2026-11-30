@@ -9,8 +9,8 @@
 //!
 //! The pieces come from the jobs that match timetables to the map: `rail` (`work/rail/lines`:
 //! [`rail_lines`] and [`rail_unmatched`], from railfreq's misses) and `ferries`
-//! (`work/ferries/lines`, landmarks::ferries' `timetables.json`). The lead-only `timetables-todo` job
-//! ([`run`]) merges them. Their paths and the report's are inputs::inputs::gtfs's (`RAIL_LINES`,
+//! (`work/ferries/lines`, landmarks::ferries' `timetables.json`). The `timetables-todo` job ([`run`],
+//! a portable own job: any Mac's, by fit) merges them. Their paths and the report's are inputs::inputs::gtfs's (`RAIL_LINES`,
 //! `FERRY_LINES`, `REPORT`).
 
 use anyhow::{Context, Result};

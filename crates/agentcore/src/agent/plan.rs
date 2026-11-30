@@ -2024,8 +2024,9 @@ impl Planner {
             );
             jobs.push(j);
         }
-        // The timetables' to-do list and report, after each rail and ferries run (lead-only: it
-        // writes into the static timetables' inputs folder's todo/, never read as an input).
+        // The timetables' to-do list and report, after each rail and ferries run: a portable own
+        // job (crate::agent::every::PORTABLE), on whichever Mac fits it, writing into the static
+        // timetables' inputs folder's todo/ (never read as an input) under that folder's lease.
         if let Some(w) = self.held_plan.timetables_todo(&round) {
             jobs.push(job(
                 "timetables-todo".into(),
