@@ -47,29 +47,34 @@ impl Summary {
         }
         for w in ways {
             let r = w.vstart as usize..(w.vstart + w.vcount as u64) as usize;
-            let (v, e) = (&verts[r.clone()], elev_dm.slice(r));
-            let seg = |k: usize| {
-                dist_m(v[k - 1][0] as f64 * E7, v[k - 1][1] as f64 * E7, v[k][0] as f64 * E7, v[k][1] as f64 * E7)
-            };
-            if class::is_rail(w.class) {
-                let l: f64 = (1..v.len()).map(seg).sum();
-                for (k, km) in s.rail_km.iter_mut().enumerate() {
-                    if w.rail >> k & 1 == 1 {
-                        *km += l / 1000.0;
-                    }
-                }
-                continue;
-            }
-            for k in 1..v.len() {
-                let m = (e.dm(k - 1) as f32 + e.dm(k) as f32) * 0.05;
-                s.hist[((m / 10.0).max(0.0) as usize).min(BANDS - 1)] += seg(k) / 1000.0;
-            }
-            for k in 0..e.len() {
-                s.elev_min = s.elev_min.min(e.m(k));
-                s.elev_max = s.elev_max.max(e.m(k));
-            }
+            s.add_way(w, &verts[r.clone()], elev_dm.slice(r));
         }
         s
+    }
+
+    /// Way `w`'s length into the histogram (a road's) or its rail groups (a track's), its vertices
+    /// `v` with their elevations `e`; neither its counts nor the extent (`of`'s, over every vertex).
+    /// Ways added in order add up as `of` does.
+    pub fn add_way(&mut self, w: &WayRec, v: &[[i32; 2]], e: Elevs) {
+        let seg =
+            |k: usize| dist_m(v[k - 1][0] as f64 * E7, v[k - 1][1] as f64 * E7, v[k][0] as f64 * E7, v[k][1] as f64 * E7);
+        if class::is_rail(w.class) {
+            let l: f64 = (1..v.len()).map(seg).sum();
+            for (k, km) in self.rail_km.iter_mut().enumerate() {
+                if w.rail >> k & 1 == 1 {
+                    *km += l / 1000.0;
+                }
+            }
+            return;
+        }
+        for k in 1..v.len() {
+            let m = (e.dm(k - 1) as f32 + e.dm(k) as f32) * 0.05;
+            self.hist[((m / 10.0).max(0.0) as usize).min(BANDS - 1)] += seg(k) / 1000.0;
+        }
+        for k in 0..e.len() {
+            self.elev_min = self.elev_min.min(e.m(k));
+            self.elev_max = self.elev_max.max(e.m(k));
+        }
     }
 
     pub fn add(&mut self, o: &Summary) {

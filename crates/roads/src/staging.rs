@@ -428,17 +428,20 @@ fn terrain_packs(src: &ReadFrom, want: &[(u8, u32, u32)]) -> BTreeMap<String, Ve
     by_pack
 }
 
-/// The terrain's tiles `by_pack` (`terrain_packs`) that it has, for box `b`, a pack at a time (each
-/// a part of `reading`): from this Mac's whole copy of a pack the box holds most of
-/// (`copied_whole`, copied first when missing), or one it has already; else from the NAS's, its
-/// wanted tiles in spans (`read_tiles`).
+/// A tile read, handed on as it comes (`terrain_tiles`, `read_tiles`).
+type Sink<'a> = dyn FnMut((u8, u32, u32), Vec<u8>) -> Result<()> + 'a;
+
+/// The terrain's tiles `by_pack` (`terrain_packs`) that it has, for box `b`, each handed to `sink`
+/// as it's read, a pack at a time (each a part of `reading`): from this Mac's whole copy of a
+/// pack the box holds most of (`copied_whole`, copied first when missing), or one it has already;
+/// else from the NAS's, its wanted tiles in spans (`read_tiles`).
 fn terrain_tiles(
     src: &ReadFrom,
     b: [f64; 4],
     by_pack: BTreeMap<String, Vec<(u8, u32, u32)>>,
     reading: &Arc<Reading>,
-) -> Result<HashMap<(u8, u32, u32), Vec<u8>>> {
-    let mut got = HashMap::new();
+    sink: &mut Sink,
+) -> Result<()> {
     for (logical, tiles) in by_pack {
         reading.begin(&logical, false, 0);
         let (z, x, y) = tiles[0];
@@ -449,25 +452,25 @@ fn terrain_tiles(
             let pf = p.open_plain().with_context(|| format!("open {}", p.display()))?;
             let idx = PackIndex::read_from(&pf).with_context(|| format!("index of {}", p.display()))?;
             let nas = matches!(p, Loc::Nas(_)).then_some(&**reading);
-            for (t, blob) in read_tiles(&pf, &idx, &tiles, nas).with_context(|| p.display())? {
-                got.insert(t, blob);
-            }
+            read_tiles(&pf, &idx, &tiles, nas, sink).with_context(|| p.display())?;
         }
         reading.end();
     }
-    Ok(got)
+    Ok(())
 }
 
-/// Tiles `tiles` of a pack that it has, read in spans: their blobs in the pack's order, neighbours
-/// under `SPAN_GAP` apart read together (up to `SPAN_MAX`), the spans in parallel, each blob checked
-/// against its checksum as `PackIndex::read_blob` does; each span's bytes counted in `nas` as it's
-/// read (a pack read from the NAS: a local one's reads count for nothing).
+/// Tiles `tiles` of a pack that it has, read in spans and handed to `sink` in the pack's order:
+/// neighbours under `SPAN_GAP` apart read together (up to `SPAN_MAX`), as many spans at once as
+/// there are threads, each blob checked against its checksum as `PackIndex::read_blob` does;
+/// each span's bytes counted in `nas` as it's read (a pack read from the NAS: a local one's reads
+/// count for nothing). What it holds is the spans under way, never the pack's tiles at once.
 fn read_tiles(
     pf: &PlainFile,
     idx: &PackIndex,
     tiles: &[(u8, u32, u32)],
     nas: Option<&Reading>,
-) -> Result<Vec<((u8, u32, u32), Vec<u8>)>> {
+    sink: &mut Sink,
+) -> Result<()> {
     use rayon::prelude::*;
     use store::range::RangeRead;
     const SPAN_GAP: u64 = 256 << 10;
@@ -489,33 +492,36 @@ fn read_tiles(
     if let Some(r) = nas {
         r.more(spans.iter().map(|(s0, s1, _)| s1 - s0).sum());
     }
-    let read: Vec<Result<Vec<((u8, u32, u32), Vec<u8>)>>> = spans
-        .par_iter()
-        .map(|(s0, s1, v)| {
-            let b = pf.read_at(*s0, (s1 - s0) as usize)?;
-            if let Some(r) = nas {
-                r.read(s1 - s0);
+    for batch in spans.chunks(rayon::current_num_threads().max(1)) {
+        let read: Vec<Result<Vec<((u8, u32, u32), Vec<u8>)>>> = batch
+            .par_iter()
+            .map(|(s0, s1, v)| {
+                let b = pf.read_at(*s0, (s1 - s0) as usize)?;
+                if let Some(r) = nas {
+                    r.read(s1 - s0);
+                }
+                v.iter()
+                    .map(|(e, t)| {
+                        let blob = b[(e.offset - s0) as usize..(e.offset - s0) as usize + e.len as usize].to_vec();
+                        anyhow::ensure!(
+                            store::naming::xxh3(&blob) == e.hash,
+                            "tile {}/{}/{}: checksum mismatch (a damaged pack or read)",
+                            t.0,
+                            t.1,
+                            t.2
+                        );
+                        Ok((*t, blob))
+                    })
+                    .collect()
+            })
+            .collect();
+        for r in read {
+            for (t, blob) in r? {
+                sink(t, blob)?;
             }
-            v.iter()
-                .map(|(e, t)| {
-                    let blob = b[(e.offset - s0) as usize..(e.offset - s0) as usize + e.len as usize].to_vec();
-                    anyhow::ensure!(
-                        store::naming::xxh3(&blob) == e.hash,
-                        "tile {}/{}/{}: checksum mismatch (a damaged pack or read)",
-                        t.0,
-                        t.1,
-                        t.2
-                    );
-                    Ok((*t, blob))
-                })
-                .collect()
-        })
-        .collect();
-    let mut out = Vec::with_capacity(tiles.len());
-    for r in read {
-        out.extend(r?);
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Writes `terrain.tiles` and the grids for `area` into `dir`: the terrain's z0–12 over it, and
@@ -559,6 +565,8 @@ fn stage_reading(
     let mut want: Vec<(u8, u32, u32)> =
         (0..=12u8).flat_map(|z| area.tiles(z).into_iter().map(move |(x, y)| (z, x, y))).collect();
     want.extend(deep.iter().copied().filter(|t| t.0 > 12));
+    want.sort_unstable_by_key(|t| roadcore::archive::tile_key(t.0, t.1, t.2));
+    want.dedup();
     // (Its parts known before it reads: the terrain's packs, each grid's packs and its tiles.)
     let by_pack = terrain_packs(src, &want);
     let mut tiles: Vec<[u32; 2]> = area.tiles(11).into_iter().map(|(x, y)| [x, y]).collect();
@@ -573,38 +581,33 @@ fn stage_reading(
         .collect();
     let read_grids = grids.iter().filter(|g| g.1.exists()).count();
     reading.plan(by_pack.len() + grids.iter().map(|g| g.2.len()).sum::<usize>(), read_grids);
-    let mut got = terrain_tiles(src, b, by_pack, reading)?;
-    want.sort_unstable_by_key(|t| roadcore::archive::tile_key(t.0, t.1, t.2));
-    want.dedup();
-    let file = terrain::road_terrain::TERRAIN_FILE;
-    let tmp = dir.join(format!("{file}.tmp"));
-    let mut w = ArchiveWriter::create(&tmp, r#"{"format":"webp","encoding":"terrarium"}"#)?;
-    let mut z11: HashMap<(u32, u32), Vec<u8>> = HashMap::new();
-    for (z, x, y) in want {
-        if let Some(blob) = got.remove(&(z, x, y)) {
-            w.add(z, x, y, &blob, blob.len())?;
-            st.terrain_tiles += 1;
-            if z == 11 {
-                z11.insert((x, y), blob);
-            }
-        }
-    }
-    w.finish()?;
-    std::fs::rename(&tmp, dir.join(file))?;
-
-    // The grids over its z11 tiles.
+    // The terrain's tiles written to the archive as they're read, a pack at a time (its index
+    // sorts them: roadcore::archive), never held together (a dense z6 tile's deep tiles under its
+    // roads were 12 GB); its z11 tiles decoded into the grid's terrain as they come.
     let idx = roadcore::grid::GridIndex::new(tiles);
     let tiles = idx.tiles.clone();
     st.grid_tiles = tiles.len();
     let mut terr: Vec<i16> = vec![0; tiles.len() * CELLS];
-    for (s, t) in tiles.iter().enumerate() {
-        let Some(png) = z11.get(&(t[0], t[1])) else { continue };
-        let e = decode_terrain(png).with_context(|| format!("terrain 11/{}/{}", t[0], t[1]))?;
-        for (o, v) in terr[s * CELLS..(s + 1) * CELLS].iter_mut().zip(e) {
-            *o = v.round().clamp(-500.0, 9000.0) as i16;
+    let file = terrain::road_terrain::TERRAIN_FILE;
+    let tmp = dir.join(format!("{file}.tmp"));
+    let mut w = ArchiveWriter::create(&tmp, r#"{"format":"webp","encoding":"terrarium"}"#)?;
+    terrain_tiles(src, b, by_pack, reading, &mut |(z, x, y), blob| {
+        w.add(z, x, y, &blob, blob.len())?;
+        st.terrain_tiles += 1;
+        if let Some(s) = idx.slot(x as i64, y as i64).filter(|_| z == 11) {
+            let e = decode_terrain(&blob).with_context(|| format!("terrain 11/{x}/{y}"))?;
+            for (o, v) in terr[s * CELLS..(s + 1) * CELLS].iter_mut().zip(e) {
+                *o = v.round().clamp(-500.0, 9000.0) as i16;
+            }
         }
-    }
+        Ok(())
+    })?;
+    w.finish()?;
+    std::fs::rename(&tmp, dir.join(file))?;
+
+    // The grids over its z11 tiles.
     write_file(dir, "grid.terrain.i16", bytemuck::cast_slice(&terr))?;
+    drop(terr);
     st.grids.push("terrain".into());
     // (The area flags are rasterized per z6 tile: landmarks::heritage, codecs::areaflags.)
     for (var, mut l, packs) in grids {
