@@ -10,7 +10,7 @@
 //!   `members`) read these first.
 //! - **On a member** the lead's answer fills the same registry (`answered`); its leases released
 //!   wait for the agent's loop (`take_released`).
-//! - **The words** a lead's answer says it takes and serves (`SPEAKS`, `PAGE`, `ASKS`, `SPANS`,
+//! - **The words** a lead's answer says it takes and serves (`SPEAKS`, `ASKS`, `SPANS`,
 //!   `NOTES`), which its members read; a member's beat says none.
 //!
 //! Nothing here touches the NAS: the coordinator's handlers reach it (§2.3).
@@ -22,11 +22,6 @@ use std::sync::Mutex;
 /// What a lead's answer says it takes: its members' heartbeats and statuses ride in their beats,
 /// the others' in its answer.
 pub const SPEAKS: &str = "beat";
-
-/// What a lead's answer says it serves: its members' build pages (docs/pool.md §10, The build page). A member's
-/// port redirects its page to a lead saying it, heard within `PAGE_AWAY_S`; else (none answering
-/// lately) it shows its own (crate::coord::memberpage).
-pub const PAGE: &str = "page";
 
 /// What a lead's answer says it serves (docs/coordination.md step 5, crate::coord::asks): this
 /// member's hold and the settings' generation in the answer; its own mail, holds and settings by
@@ -44,9 +39,9 @@ pub const SPANS: &str = "spans";
 /// member sends them only to a lead saying it (a broker keeps no history: it takes none).
 pub const NOTES: &str = "notes";
 
-/// A lead whose last answer is older than this (s) is taken for not reachable by a member's page:
+/// A lead whose last answer is older than this (s) is taken for not reachable by a member:
 /// three of its beats (crate::agent::beat::EVERY, 10 s) missed.
-pub const PAGE_AWAY_S: u64 = 35;
+pub const LEAD_AWAY_S: u64 = 35;
 
 /// A member not heard from this long is forgotten (s, crate::agent::membership::FORGET_AFTER).
 pub const FORGET_S: u64 = crate::agent::membership::FORGET_AFTER.as_secs();
@@ -87,8 +82,8 @@ struct Inner {
     heard: BTreeMap<String, Heard>,
     own: Option<Heartbeat>,
     released: Vec<u64>,
-    /// When the lead last answered (unix s), and whether that answer said `PAGE`.
-    lead_answered: Option<(u64, bool)>,
+    /// When the lead last answered (unix s).
+    lead_answered: Option<u64>,
     /// The asks (`ASKS`): whether the lead serves them.
     lead_asks: bool,
     /// On a member: its hold as the lead keeps it, the settings as last fetched and the generation
@@ -221,7 +216,7 @@ impl Beats {
     pub fn answered(&self, a: &super::held::Answer, now: u64) {
         let takes = a.speaks.iter().any(|w| w == SPEAKS);
         let mut g = self.inner.lock().unwrap();
-        g.lead_answered = Some((now, a.speaks.iter().any(|w| w == PAGE)));
+        g.lead_answered = Some(now);
         g.leading = a.leading.clone().map(|m| (m, now));
         if let (Some(m), Some(r)) = (&a.leading, &a.reach) {
             g.reach = Some((m.id.clone(), r.clone()));
@@ -341,12 +336,12 @@ impl Beats {
         self.inner.lock().unwrap().progress_released.clone()
     }
 
-    /// Whether the lead answered a beat within `PAGE_AWAY_S` of `now`: worth posting to now.
+    /// Whether the lead answered a beat within `LEAD_AWAY_S` of `now`: worth posting to now.
     pub fn lead_answering(&self, now: u64) -> bool {
-        self.inner.lock().unwrap().lead_answered.is_some_and(|(at, _)| now.saturating_sub(at) < PAGE_AWAY_S)
+        self.inner.lock().unwrap().lead_answered.is_some_and(|at| now.saturating_sub(at) < LEAD_AWAY_S)
     }
 
-    /// On a member: the lead its lead's last answer said leads, that answer within `PAGE_AWAY_S` of
+    /// On a member: the lead its lead's last answer said leads, that answer within `LEAD_AWAY_S` of
     /// `now` (docs/coordination.md steps 8a, 8c): its driver learns its lead from it, and reads the
     /// NAS's declaration only while there's none (a lead not leading or its step hung, or none
     /// answering lately: the owner may have moved it). An answer timed after
@@ -354,7 +349,7 @@ impl Beats {
     /// as the clock was set back, the lead gone meanwhile.
     pub fn lead_says(&self, now: u64) -> Option<crate::pool::Member> {
         let g = self.inner.lock().unwrap();
-        g.leading.as_ref().filter(|(_, at)| *at <= now && now - at < PAGE_AWAY_S).map(|(m, _)| m.clone())
+        g.leading.as_ref().filter(|(_, at)| *at <= now && now - at < LEAD_AWAY_S).map(|(m, _)| m.clone())
     }
 
     /// This member's hold as the lead keeps it (its last answer's).
@@ -462,17 +457,6 @@ impl Beats {
         g.spans.clone().filter(|_| g.lead_spans)
     }
 
-    /// Whether the lead serves this member's page at `now` (`Ok`: it answered within `PAGE_AWAY_S`,
-    /// saying `PAGE`), else since when it last answered (None: not since this process started, or
-    /// its answers didn't say `PAGE`).
-    pub fn lead_page(&self, now: u64) -> Result<(), Option<u64>> {
-        match self.inner.lock().unwrap().lead_answered {
-            Some((at, true)) if now.saturating_sub(at) < PAGE_AWAY_S => Ok(()),
-            Some((at, true)) => Err(Some(at)),
-            _ => Err(None),
-        }
-    }
-
     /// The leases the lead said this member doesn't hold, since last taken.
     pub fn take_released(&self) -> Vec<u64> {
         std::mem::take(&mut self.inner.lock().unwrap().released)
@@ -566,7 +550,7 @@ mod tests {
     }
 
     /// docs/coordination.md steps 8a, 8c: a member takes its lead from the lead's answer while that
-    /// answer is fresh (`PAGE_AWAY_S`); an answer without one (a lead not leading) or none lately
+    /// answer is fresh (`LEAD_AWAY_S`); an answer without one (a lead not leading) or none lately
     /// (or timed after its clock, set back), and its driver reads the declaration.
     #[test]
     fn a_member_takes_its_lead_from_a_fresh_answer_alone() {
@@ -574,23 +558,10 @@ mod tests {
         let m = crate::pool::Member { id: "m-lead".into(), host: "mini".into(), app: "x".into() };
         assert_eq!(b.lead_says(10), None, "no answer yet");
         b.answered(&Answer { speaks: vec![SPEAKS.into()], leading: Some(m.clone()), ..Default::default() }, 10);
-        assert_eq!(b.lead_says(10 + PAGE_AWAY_S - 1), Some(m.clone()));
-        assert_eq!(b.lead_says(10 + PAGE_AWAY_S), None, "the lead not answering lately");
+        assert_eq!(b.lead_says(10 + LEAD_AWAY_S - 1), Some(m.clone()));
+        assert_eq!(b.lead_says(10 + LEAD_AWAY_S), None, "the lead not answering lately");
         assert_eq!(b.lead_says(9), None, "this Mac's clock set back past the answer");
         b.answered(&Answer { speaks: vec![SPEAKS.into()], ..Default::default() }, 20);
         assert_eq!(b.lead_says(20), None, "an answer saying no lead");
-    }
-
-    /// A member's page goes to a lead that says it serves it, while it answers; an answer without
-    /// `PAGE` never.
-    #[test]
-    fn a_members_page_goes_only_to_a_lead_that_serves_it() {
-        let b = Beats::default();
-        assert_eq!(b.lead_page(10), Err(None));
-        b.answered(&Answer { speaks: vec![SPEAKS.into()], ..Default::default() }, 10);
-        assert_eq!(b.lead_page(10), Err(None), "no PAGE said");
-        b.answered(&Answer { speaks: vec![SPEAKS.into(), PAGE.into()], ..Default::default() }, 20);
-        assert_eq!(b.lead_page(20 + PAGE_AWAY_S - 1), Ok(()));
-        assert_eq!(b.lead_page(20 + PAGE_AWAY_S), Err(Some(20)), "not answering");
     }
 }

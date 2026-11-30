@@ -124,7 +124,7 @@ Checked by the simulator (§13):
 ```
 
 - **Read every step** by the lead (a failed read keeps the last), and by a member only while its
-  lead hasn't said who leads within `PAGE_AWAY_S` (35 s) (`Answer::leading`, §9). A member it
+  lead hasn't said who leads within `LEAD_AWAY_S` (35 s) (`Answer::leading`, §9). A member it
   doesn't name never leads; a lead it no longer names leads nothing from its next step.
 - **Made once** with create-new: in a new pool (no records at the one path nor its brief) by the
   first Mac, which declares itself; otherwise by the owner, by hand. With none there and records
@@ -1870,21 +1870,17 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
   minute), zstd-compressed past 2 MiB (~11 MB of JSON, ~0.9 MB compressed); every time and speed
   made finite before it's written. Handed to the inputs' archive (§7.9); the last ones before it are
   the old terms' `state/build/term/<E>/forecast-input.json`.
-- **The build page** is the lead's alone (`coord::memberpage`, task #882). A member's port (its
-  broker, or a viewer's) answers the page, its files and its data and asks (`/api/swarm`,
-  `/api/history`, `/api/pause`, `/api/act`, `/api/settings`, …) from a page of its own origin or
-  none with a 307 to the lead's same path and query, at the lead's address of the network the
-  request came by (`memberpage::location`: its HTTPS page through `tailscale serve`, its tailnet
-  address, its LAN name `<host>.local`, else its first). Answered there still: `/api/live`,
-  `/api/settings` and `/api/asked` asked by the lead's page (CORS, Cross-member calls, §8), the jobs' calls, and
-  `sw.js`; the build's own asks from any other origin are refused. It redirects only to a lead whose
-  beat answer says `page` (`beats::PAGE`), heard within 35 s (`beats::PAGE_AWAY_S`); else the port
-  answers `/` with a small page of this Mac's own status and "The lead (<name>) isn't reachable
-  since <time>", refreshed every 10 s, and the data calls 503. The agent builds the page's views
-  only beside its coordinator; a member's port is told where the page is each loop
-  (`Agent::member_page`).
-- **The page's data on the lead** (`agent::pageview`; a member's port sends the page there, The
-  build page, above): the lead's port answers `/api/swarm` (and `/api/steps`, the steps table), the
+- **The build page** is the lead's alone (`coord::memberpage`, task #882), at its own addresses
+  (`scenic status`'s "Build page"). A member's port (its broker, or a viewer's) refuses the page,
+  its files and its data and asks (`/`, `/job/…`, `/api/swarm`, `/api/history`, `/api/pause`,
+  `/api/act`, `/api/settings`, …) from a page of its own origin or none: 404, "the build page is
+  the lead's", with no redirect and no page of its own. Answered there still: `/api/live`,
+  `/api/settings` and `/api/asked` asked by the lead's page (CORS, Cross-member calls, §8), the
+  jobs' calls, and `sw.js`; the build's own asks from any other origin are refused. The agent
+  builds the page's views only beside its coordinator; a member with no broker starts a viewer on
+  its port for the lead's page's calls (`Agent::member_viewer`).
+- **The page's data on the lead** (`agent::pageview`; The build page, above): the lead's port
+  answers `/api/swarm` (and `/api/steps`, the steps table), the
   forecast, `/api/tocome` and `/api/history` from its coordinator's memory. While a page asked in
   the last 60 s, a thread asks the lead's view every 2 s; with the lead down, the last view is kept
   and the answer says its age (`view_age_s`). No NAS read on any page's path. Until the first view a

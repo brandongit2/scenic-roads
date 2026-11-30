@@ -35,7 +35,8 @@
 //                     arrows between them by what each waited on, #791)
 //   --width W         the Chrome run at W px wide (default 390, a phone; 768 or more: a desktop, DPR 2)
 //   --scheme S        dark or light (prefers-color-scheme; default the system's)
-//   --agent H:P       the agent read (default 127.0.0.1:8090; the lead's to see the NAS tab filled)
+//   --agent H:P       the agent read (default: the lead's, its first address in this Mac's
+//                     ~/scenic/agent/lead.json, else 127.0.0.1:8090)
 //   --phase-times FILE  the lead's `phase_times` in /api/swarm replaced by FILE's (a PhaseTimes
 //                     as JSON, crate::timings: an agent before #844 hasn't it), its `at` now; the
 //                     Jobs tab's time breakdowns then checked at two ranges, each phase split into
@@ -64,8 +65,8 @@
 //                     Québec: 275,330), a solo held and let go: chrome-solo-zoom, chrome-nosolo-zoom
 //
 // The page comes from a read-only server on its own port (8097): web/buildpage at its root, and only the
-// reading calls forwarded to this Mac's agent (127.0.0.1:8090: a member's 307 to its lead followed
-// by this server, never by the page); everything else is refused, so the
+// reading calls forwarded to the lead's agent (`--agent`: a member's port refuses the page's calls,
+// the page being the lead's); everything else is refused, so the
 // page can't act or set a setting. Its Pause is the test's own (#673): /api/pause is
 // answered here, never forwarded, and /api/swarm's `pause` is this server's (none until a press;
 // then PAUSE_LAG ms after it, as the build takes seconds to say so), so the pool is never paused.
@@ -75,7 +76,7 @@
 // `window.__posted` and sent as a read ({}) instead; this server refuses such a body anyway.
 import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { extname, join, normalize, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch } from "./chrome.mjs";
@@ -84,9 +85,16 @@ const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? proces
 const PORT = +arg("--port", 8097);
 const OUT = arg("--out", join(tmpdir(), "scenic-touch"));
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "../../web/buildpage");
-// (`--agent HOST:PORT`: another Mac's agent read instead, e.g. the lead's: the page is then its own
-// Mac's, the NAS tab's answer its own, no cross-origin call the test origin isn't allowed.)
-const AGENT = (([host, port]) => ({ host, port: +port }))(arg("--agent", "127.0.0.1:8090").split(":"));
+// (`--agent HOST:PORT`: the agent read. By default the lead's, as this Mac's agent keeps it: a
+// member's port answers none of the page's calls; else this Mac's own, a lead or no pool.)
+const leadAt = () => {
+  try {
+    return new URL(JSON.parse(readFileSync(join(homedir(), "scenic/agent/lead.json"), "utf8")).urls[0]).host;
+  } catch {
+    return null;
+  }
+};
+const AGENT = (([host, port]) => ({ host, port: +port }))((arg("--agent", null) ?? leadAt() ?? "127.0.0.1:8090").split(":"));
 const TABS = ["overview", "jobs", "machines", "regions", "nas", "inputs", "activity", "details"];
 
 // ---- The read-only server ------------------------------------------------------------------------
@@ -143,9 +151,7 @@ const ZOOM_ON = arg("--zoom-on", null)?.split(",").map(Number) ?? null;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml" };
 // A call forwarded to the agent, its answer to `res`: its status and body (`edit(body)` → the body
 // sent instead, on a 200), its headers less the agent's page version (every answer says this
-// server's) and those of the body as sent (fetch has decoded it). A redirect is followed here
-// (#1397): a member's agent answers the page's calls with a 307 to its lead, and a page sent there
-// would read the lead's own state, its pause the pool's and not this server's.
+// server's) and those of the body as sent (fetch has decoded it).
 async function forward(res, method, path, body, edit) {
   try {
     const r = await fetch(`http://${AGENT.host}:${AGENT.port}${path}`, { method, ...(body != null ? { headers: { "Content-Type": "application/json" }, body } : {}) });

@@ -166,7 +166,7 @@ pub struct Heard {
     /// A member: its hand-offs that its lead's saved records name (its beats' answers): dropped.
     pub merged: Vec<String>,
     /// A member: the lead its lead's beat answered it is (crate::coord::held::Answer::leading),
-    /// that answer fresh (within crate::coord::beats::PAGE_AWAY_S: crate::coord::beats::Beats::
+    /// that answer fresh (within crate::coord::beats::LEAD_AWAY_S: crate::coord::beats::Beats::
     /// lead_says). Its lead is learnt from it, and the NAS's declaration isn't read; None (a lead
     /// not leading, none answering lately) reads it (docs/coordination.md step 8a).
     pub lead_says: Option<Member>,

@@ -1779,7 +1779,7 @@ pub struct Agent {
     /// The pages' cancel and retry asks waiting for the pool's run (a tick held it).
     page_acts: Vec<crate::pool::driver::Act>,
     /// A member's port with no broker (tasks brokered by every member off): a viewer alone, which
-    /// sends the build page to the lead (`member_page`), and when one last failed to start.
+    /// answers the lead's page's calls to this Mac (`member_viewer`), and when one last failed to start.
     viewer: Option<std::sync::Arc<crate::coord::Coordinator>>,
     viewer_failed: Option<Instant>,
     broker_failed: Option<Instant>,
@@ -8923,13 +8923,12 @@ impl Agent {
     /// The build page, each loop (docs/pool.md §10, The build page): the lead's alone. On the lead, its
     /// coordinator serves it from this Mac's views (crate::agent::pageview, cataloguesview,
     /// builtview), the pageview told the lead and this app, and its pages' asks taken. On a member,
-    /// its port (its broker, else a viewer alone started there) told where the page is
-    /// (`member_page`).
+    /// a viewer alone started on its port when it has no broker (`member_viewer`).
     fn tend_pageview(&mut self, root: &store::nasfs::NasRoot) {
         if self.o.dry_run {
             return;
         }
-        self.member_page();
+        self.member_viewer();
         let Some(coord) = self.coord.clone().filter(|_| self.keeps_publishing()) else { return };
         // (The Catalogues map: the map's log followed, the lead's in process; asked each loop, so it
         // misses no batch.)
@@ -9016,8 +9015,8 @@ impl Agent {
 
     /// A member's port, each loop (docs/pool.md §10, The build page): with neither a coordinator nor a broker
     /// answering there (in the pool), a viewer alone started (tried again five minutes after it
-    /// failed); whichever answers told where the build page is (`page_at`).
-    fn member_page(&mut self) {
+    /// failed), for the lead's page's calls to this Mac (`/api/live`, its settings and hold).
+    fn member_viewer(&mut self) {
         if self.coord.is_some() || self._lock.is_none() {
             return;
         }
@@ -9029,36 +9028,12 @@ impl Agent {
         {
             match make_viewer(self.o.the_plan, self.port, &self.app, &self.host) {
                 Some(v) => {
-                    eprintln!("agent: this Mac's port shows the lead's build page at {}", v.contact.urls.join(", "));
+                    eprintln!("agent: this Mac's port answers the lead's build page at {}", v.contact.urls.join(", "));
                     services::serving(&self.o.home);
                     self.viewer = Some(std::sync::Arc::new(v));
                 }
                 None => self.viewer_failed = Some(now),
             }
-        }
-        let at = self.page_at(now_s());
-        if let Some(b) = &self.broker {
-            b.set_page_at(at.clone());
-        }
-        if let Some(v) = &self.viewer {
-            v.set_page_at(at);
-        }
-    }
-
-    /// Where a member's port sends the build page at `now` (crate::coord::memberpage): the lead's
-    /// coordinator's addresses (and its HTTPS page) while the lead answers this Mac's beats
-    /// saying it serves its members' pages (crate::coord::beats::PAGE); else this Mac's own page,
-    /// with the lead's name and since when it last answered so.
-    fn page_at(&self, now: u64) -> crate::coord::memberpage::PageAt {
-        use crate::coord::memberpage::PageAt;
-        let served = self.beats.as_ref().map_or(Err(None), |b| b.lead_page(now));
-        let url = self.client.as_ref().map(|c| (c.urls(), c.page())).filter(|(u, _)| !u.is_empty());
-        match (served, url) {
-            (Ok(()), Some((urls, https))) => PageAt::Lead { urls, https },
-            (served, _) => PageAt::Away {
-                lead: self.pool_seen.as_ref().and_then(|p| p.lead.as_ref()?.lead.as_ref()).map(|l| l.host.clone()),
-                since: served.err().flatten(),
-            },
         }
     }
 

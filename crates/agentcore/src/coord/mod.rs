@@ -644,7 +644,7 @@ pub struct Shared {
     pub tocome: Option<Arc<crate::agent::forecast::ToCome>>,
     pub tocome_before: Option<Arc<crate::agent::forecast::ToCome>>,
     /// A viewer alone (`Coordinator::viewer`): a member's port with no broker (tasks brokered by
-    /// every member off): its page (`page_at`), its live store and settings, nothing else.
+    /// every member off): its live store and settings, nothing else.
     pub viewer: bool,
     /// A member's broker (`Broker`): the tasks of its Mac's own jobs alone. Its answers say epoch 0
     /// and its member (`http::stamp`): no lead, so a member that kept its way here after a change
@@ -653,10 +653,6 @@ pub struct Shared {
     /// The app's releases it keeps and serves (crate::coord::releases, its Mac's
     /// `<home>/app/releases/`), as its agent set them (`set_releases`); None: none (a test's).
     pub releases: Option<PathBuf>,
-    /// Not the lead's (a member's broker, a viewer): where the build page is (the lead's, or this
-    /// Mac's own page while the lead isn't reached: crate::coord::memberpage), as its agent last
-    /// told (`set_page_at`).
-    pub page_at: memberpage::PageAt,
     /// This Mac's agent's folder and the NAS's project folder (None: away), where the owner's
     /// settings lie (`/api/settings`, crate::agent::settings; `set_settings`). None: not said yet.
     pub settings: Option<(PathBuf, Option<store::nasfs::NasRoot>)>,
@@ -2043,7 +2039,7 @@ pub const SOURCE_DOWN: &str = "it failed only on z6 tiles set aside (a server gi
 
 impl Coordinator {
     /// A viewer alone, from birth, answering on `listener`: a member's port with no broker
-    /// (docs/pool.md §10, The build page): the page sent to the lead, or this Mac's own (`page_at`); `/api/live`,
+    /// (docs/pool.md §10, The build page): the page refused (it's the lead's, crate::coord::memberpage); `/api/live`,
     /// from the live store; this Mac's settings and hold; every other call refused. No state of a coordinator's: nothing loaded nor kept (its token,
     /// the one thing it makes, in a scratch folder of its own, emptied as it starts), no history,
     /// no background loop, no page address written.
@@ -2397,7 +2393,6 @@ impl Coordinator {
             viewer,
             broker: mode == Mode::Broker,
             releases: None,
-            page_at: Default::default(),
             settings: None,
             hold_wait: HOLD_WAIT,
             page_acts: Vec::new(),
@@ -3889,12 +3884,6 @@ impl Coordinator {
     /// The pages' asks to cancel or retry (`/api/act`), taken.
     pub fn take_page_acts(&self) -> Vec<crate::pool::driver::Act> {
         std::mem::take(&mut self.shared.lock().unwrap().page_acts)
-    }
-
-    /// Not the lead's (a member's broker, a viewer): where the build page is
-    /// (crate::coord::memberpage), as its agent knows the lead now.
-    pub fn set_page_at(&self, at: memberpage::PageAt) {
-        self.shared.lock().unwrap().page_at = at;
     }
 
     /// Where the owner's settings lie (`Shared::settings`): this Mac's agent's folder `home`, the
@@ -7064,13 +7053,11 @@ mod http {
         let path = req.uri().path().to_string();
         let key = bearer(req.headers()).map(str::to_string);
         // (Not the lead's, a member's port: the page is the lead's, docs/pool.md §10, The build page. A page of
-        // its own origin (or none: an address typed) sent there; the lead's
+        // its own origin (or none: an address typed) refused; the lead's
         // page asking this Mac's `/api/live`, `/api/settings` and `/api/asked` from its origin
         // answered here.)
-        if key.is_none() && own_page {
-            if let Some(r) = elsewhere(&c, &req, &path) {
-                return r;
-            }
+        if key.is_none() && own_page && the_leads(&c, &req, &path) {
+            return error(StatusCode::NOT_FOUND, "the build page is the lead's");
         }
         let owner = key.as_deref().is_some_and(|k| coordwire::net::same(k, &c.token));
         let job = key.as_deref().is_some_and(|k| coordwire::net::same(k, &c.job_token));
@@ -7127,45 +7114,16 @@ mod http {
         next.run(req).await
     }
 
-    /// What a member's port (a broker, a viewer) answers a keyless request for `path` from a page of
-    /// its own origin (crate::coord::memberpage): the page and its data and asks with a 307 to the
-    /// lead, or, the lead not reached, `/` with this Mac's own page and the rest 503; None:
-    /// answered here (the lead's own coordinator, `/api/live`, the jobs').
-    fn elsewhere(c: &Ctx, req: &Request, path: &str) -> Option<Response> {
-        use super::memberpage::{self, Answer, PageAt};
-        let (at, home) = {
+    /// Whether a keyless request for `path` from a page of its own origin, on a member's port (a
+    /// broker, a viewer), is the build page's, the lead's alone (crate::coord::memberpage): refused.
+    /// Never on the lead's own coordinator.
+    fn the_leads(c: &Ctx, req: &Request, path: &str) -> bool {
+        let member = {
             let s = c.shared.lock().unwrap();
-            if !s.broker && !s.viewer {
-                return None;
-            }
-            (s.page_at.clone(), s.settings.as_ref().map(|(h, _)| h.clone()))
+            s.broker || s.viewer
         };
-        let get = req.method() == Method::GET;
-        let answer = memberpage::answer(path, get, |p| PAGE.iter().any(|(n, _, _)| *n == p));
-        if answer == Answer::Here {
-            return None;
-        }
-        let proxied = req.headers().contains_key("x-forwarded-host");
-        let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-        let pq = req.uri().path_and_query().map_or(path, |p| p.as_str());
-        if let Some(to) = memberpage::location(&at, pq, proxied, host) {
-            return Some(
-                (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to), (header::CACHE_CONTROL, "no-store".into())])
-                    .into_response(),
-            );
-        }
-        let PageAt::Away { lead, since } = at else { return None };
-        Some(match answer {
-            Answer::Page if get => (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")],
-                memberpage::page(home.as_deref(), lead.as_deref(), since, unix_now()),
-            )
-                .into_response(),
-            _ => {
-                error(StatusCode::SERVICE_UNAVAILABLE, "the build page is the lead's, and the lead isn't reachable now")
-            }
-        })
+        member
+            && super::memberpage::the_leads(path, req.method() == Method::GET, |p| PAGE.iter().any(|(n, _, _)| *n == p))
     }
 
     /// A request's page when it's one of the pool's members' (its `Origin` one of their addresses,
@@ -16705,36 +16663,31 @@ mod tests {
         assert_eq!(ask("POST", "/work/pause", Some(&c.contact.token)).0, 404);
     }
 
-    /// docs/pool.md §10, The build page: a member's port sends its page, the page's data and the owner's asks
-    /// to the lead (307, path and query kept), from an address typed or a page of its
-    /// own origin; the lead's page asking this Mac's `/api/live` and `/api/settings` from its
-    /// origin, and the jobs' calls, are answered here.
+    /// docs/pool.md §10, The build page: a member's port refuses its page, the page's files and data
+    /// and the owner's asks (404, no redirect, no page of its own), from an address typed or a page
+    /// of its own origin; the lead's page asking this Mac's `/api/live` and `/api/settings` from
+    /// its origin, `sw.js` and the jobs' calls are answered here.
     #[test]
-    fn a_members_page_redirects_to_the_lead() {
+    fn a_members_port_refuses_the_leads_page() {
         let (_d, b, w) = start_broker();
         let addr = w.urls()[0].trim_start_matches("http://").to_string();
-        let lead = super::memberpage::PageAt::Lead {
-            urls: vec!["http://100.64.0.6:8090".into()],
-            https: Some("https://mini.tail1.ts.net/".into()),
-        };
-        b.set_page_at(lead);
         let home = tempfile::tempdir().unwrap();
         b.set_settings(home.path(), None);
         let get = |path: &str, h: &[(&str, &str)]| send(&addr, "GET", path, None, h, &serde_json::json!({}));
-        assert_eq!(get("/?x=1", &[]).0, 307);
-        assert_eq!(get("/?x=1", &[]).1, "http://100.64.0.6:8090/?x=1");
-        assert_eq!(get("/dash.js", &[]).1, "http://100.64.0.6:8090/dash.js");
-        // (Through `tailscale serve`: the lead's HTTPS page.)
+        for p in ["/?x=1", "/index.html", "/dash.js", "/job/5-12", "/api/job/5-12"] {
+            let (code, location, _) = get(p, &[]);
+            assert_eq!((code, location.as_str()), (404, ""), "{p}");
+        }
+        // (Through `tailscale serve` alike.)
         let proxied = [("X-Forwarded-Host", "m4.tail1.ts.net"), ("X-Forwarded-For", "100.101.1.2")];
-        assert_eq!(get("/", &proxied).1, "https://mini.tail1.ts.net/");
-        // (The worker that ends the page's old one: answered here, as a worker's update takes no
-        // redirect.)
+        assert_eq!(get("/", &proxied).0, 404);
+        // (The worker that ends the page's old one: answered here.)
         assert_eq!(get("/sw.js", &[]).0, 200);
         // (The page's addresses before task #1101: not answered.)
         assert_eq!(get("/work/", &[]).0, 403);
         let post = |path: &str, h: &[(&str, &str)]| send(&addr, "POST", path, None, h, &serde_json::json!({})).0;
         for p in ["/api/swarm", "/api/history", "/api/pause", "/api/act", "/api/settings", "/api/hold"] {
-            assert_eq!(post(p, &[]), 307, "{p}");
+            assert_eq!(post(p, &[]), 404, "{p}");
         }
         // The lead's page, from its origin (CORS allows it): this Mac's settings, answered here.
         let own = brokers::Broker { urls: vec!["http://100.64.0.6:8090".into()], ..Default::default() };
@@ -16743,39 +16696,7 @@ mod tests {
         assert_eq!(post("/api/live", &[]), 503, "answered here: no live store given");
         // (A job's call, with its key: answered here.)
         let (code, _, _) = send(&addr, "POST", "/work/beat", Some(b.job_token()), &[], &serde_json::json!({}));
-        assert_ne!(code, 307);
-    }
-
-    /// docs/pool.md §10, The build page: the lead not reached (or an older lead, not serving its members'
-    /// pages), a member's port shows its own page (this Mac's status, since when the lead isn't
-    /// reached) and answers the page's data 503, never a redirect into a page that isn't there.
-    #[test]
-    fn a_members_page_with_the_lead_down_shows_its_own() {
-        let (_d, b, w) = start_broker();
-        let addr = w.urls()[0].trim_start_matches("http://").to_string();
-        let home = tempfile::tempdir().unwrap();
-        let st =
-            crate::agent::Status { host: "m4".into(), app: "1.2.3".into(), beat: unix_now(), ..Default::default() };
-        std::fs::write(home.path().join("helper.json"), serde_json::to_vec(&st).unwrap()).unwrap();
-        b.set_settings(home.path(), None);
-        b.set_page_at(super::memberpage::PageAt::Away { lead: Some("mini".into()), since: Some(unix_now() - 600) });
-        let get = |path: &str| {
-            use std::io::{Read, Write};
-            let mut s = std::net::TcpStream::connect(&addr).unwrap();
-            write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
-            let mut b = String::new();
-            s.read_to_string(&mut b).unwrap();
-            b
-        };
-        let page = get("/");
-        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
-        assert!(page.contains("The lead (mini) isn't reachable since 10 min ago"), "{page}");
-        assert!(page.contains("m4 <span>app 1.2.3"), "{page}");
-        let (code, _, v) = send(&addr, "POST", "/api/swarm", None, &[], &serde_json::json!({}));
-        assert_eq!(code, 503, "{v}");
-        // (The lead back: the redirect again.)
-        b.set_page_at(super::memberpage::PageAt::Lead { urls: vec!["http://100.64.0.6:8090".into()], https: None });
-        assert!(get("/").starts_with("HTTP/1.1 307"));
+        assert_ne!(code, 404);
     }
 
     /// Task #871 step 3: this Mac's pause from any device, through its agent's control (answered
@@ -16896,21 +16817,18 @@ mod tests {
     }
 
     #[test]
-    fn a_viewer_shows_the_leads_page_does_nothing_else_and_keeps_nothing() {
+    fn a_viewer_refuses_the_page_does_nothing_else_and_keeps_nothing() {
         // (Task #409 review; docs/pool.md §10, The build page) a member with no broker (tasks brokered by every
-        // member off): its page the lead's, or its own while the lead isn't reached; its live
-        // store, settings and hold; every other call refused, its key's or not; nothing written
-        // but its token, in its scratch.
+        // member off): the page refused, it's the lead's; its live store, settings and hold; every
+        // other call refused, its key's or not; nothing written but its token, in its scratch.
         let (listener, port) = test_listener();
         let v = Coordinator::viewer(crate::agent::seam::for_tests(), listener, "m1", "1.2.3").unwrap();
         let addr = format!("127.0.0.1:{port}");
         let ask = |path: &str, key: Option<&str>| send(&addr, "POST", path, key, &[], &serde_json::json!({})).0;
         let get = || send(&addr, "GET", "/", None, &[], &serde_json::json!({}));
-        assert_eq!(get().0, 200, "the lead not known: its own page");
-        assert_eq!(ask("/api/swarm", None), 503);
-        v.set_page_at(super::memberpage::PageAt::Lead { urls: vec!["http://100.64.0.6:8090".into()], https: None });
-        assert_eq!(get(), (307, "http://100.64.0.6:8090/".into(), serde_json::Value::Null));
-        assert_eq!(ask("/api/steps", None), 307);
+        assert_eq!(get().0, 404, "the page is the lead's");
+        assert_eq!(ask("/api/swarm", None), 404);
+        assert_eq!(ask("/api/steps", None), 404);
         let far = |path: &str| {
             send(
                 &addr,

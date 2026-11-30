@@ -58,7 +58,7 @@ on one disk.
 | Piece | By HTTP | On the lead | On the NAS |
 | --- | --- | --- | --- |
 | A member's heartbeat, its agent's status, the leases it holds, its hand-offs' keys, its capacity and resume progress | `POST /pool/beat` every 10 s and on a change, from **beat**'s poster thread (agent-parts.md §4.2) | each member's last in memory (`crate::coord::beats`), forgotten after 20 min unheard (`beats::FORGET_S`); in the store its heartbeat and when heard (`beat/<member>`, saved each minute at most), its words (`member/<host>`), its progress (`progress/<member>`) | none |
-| Who leads | the beat's answer (`leading`: its member, host and app) | — | the declaration, `state/build/lead-member.json`, read by a member only while no answer came within `PAGE_AWAY_S` (35 s), by the lead every step (pool.md §6.1) |
+| Who leads | the beat's answer (`leading`: its member, host and app) | — | the declaration, `state/build/lead-member.json`, read by a member only while no answer came within `LEAD_AWAY_S` (35 s), by the lead every step (pool.md §6.1) |
 | The epoch | every answer's `x-pool-epoch`, `x-pool-member` | the store's (§4.3) | none |
 | Jobs' leases | `/work/ask`, `/work/beat`, `/work/done`, `/work/fail`, `/work/cancel`, `/work/in/`, `/work/out/` (coordinator.md); `POST /pool/release` (the owner's) | `leases`, `lease/<id>` | none |
 | Hand-offs | `POST /pool/handoff` for each the beat's answer says the lead lacks | `handoff/<key>` until a saved records snapshot names it | none |

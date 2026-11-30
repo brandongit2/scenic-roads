@@ -188,7 +188,7 @@ pub struct Answer {
     /// The lead, while it leads (its agent's driver took the records up in the epoch its leases
     /// are granted in, its last step's read of the declaration named it, and its pool's step isn't
     /// taken as hung): a member learns its lead from it, reading the NAS's declaration only while no
-    /// answer within `beats::PAGE_AWAY_S` carried one (docs/coordination.md steps 8a, 8c). Left
+    /// answer within `beats::LEAD_AWAY_S` carried one (docs/coordination.md steps 8a, 8c). Left
     /// out by a lead before step 8c (whose `term` a member reads past).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading: Option<crate::pool::Member>,
@@ -262,7 +262,7 @@ pub fn beat(s: &mut Shared, b: &Beat) -> Answer {
                 a.progress_released = super::budgets::heard(s, p);
             }
         }
-        a.speaks = [super::beats::SPEAKS, super::beats::PAGE, super::beats::ASKS].map(str::to_string).to_vec();
+        a.speaks = [super::beats::SPEAKS, super::beats::ASKS].map(str::to_string).to_vec();
         a.lead = lead_line(s);
         a.settings_gen = s.asks.settings.gen;
     }

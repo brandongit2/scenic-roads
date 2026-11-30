@@ -2389,7 +2389,7 @@ mod tests {
     /// docs/coordination.md steps 8a, 8c: a member's pool side takes its lead from the lead's beat
     /// answer (as the lead's agent tells its coordinator it leads, lead::after), so its steps learn
     /// the lead with the declaration not answering, across the lead's restart; its lead's word
-    /// stale (no answer within `PAGE_AWAY_S`), it reads the declaration again.
+    /// stale (no answer within `LEAD_AWAY_S`), it reads the declaration again.
     #[test]
     fn a_member_learns_its_lead_by_the_beat_with_the_declaration_hung() {
         let d = tempfile::tempdir().unwrap();
@@ -2437,7 +2437,7 @@ mod tests {
         let o = b.step(Give::default(), &any);
         assert!(!unlearnt(&o) && b.driver().declared() == Some(a.member().id.as_str()), "{:?}", o.events);
         // No answer lately: the declaration read, which doesn't answer: said, its view kept.
-        b.ahead += crate::coord::beats::PAGE_AWAY_S;
+        b.ahead += crate::coord::beats::LEAD_AWAY_S;
         let o = b.step(Give::default(), &any);
         assert!(unlearnt(&o), "{:?}", o.events);
         assert_eq!(b.driver().declared(), Some(a.member().id.as_str()), "its view kept");

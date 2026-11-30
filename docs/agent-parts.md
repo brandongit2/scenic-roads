@@ -293,7 +293,7 @@ by the round about every 20 s and by its own thread (`membership::Ticker`) whene
 stepped it for `QUIET_S` (25 s), so a long plan or a slow share never stops it.
 
 - **On a member** a step takes its lead from the last answer to its beat (`Answer::leading`,
-  under `PAGE_AWAY_S`, 35 s, old) and makes no NAS call; with no fresh answer it reads the
+  under `LEAD_AWAY_S`, 35 s, old) and makes no NAS call; with no fresh answer it reads the
   declaration (docs/pool.md §6.1). It composes the pool heartbeat (`Heartbeat`) for **beat**.
 - **On the lead** a step reads the declaration, takes the records up when it must, merges what its
   coordinator took and its own jobs' hand-offs, saves the records (its disk, then the NAS's one
@@ -429,7 +429,7 @@ All by HTTP from the lead's coordinator (docs/coordination.md §5.1):
 | Its jobs to come (caches) | `/api/tocome` |
 | The pause, the build's state line | the `POST /pool/beat` answer (`held::LeadLine`: docs/macs.md, The menu bar) |
 | Holds and settings | `/pool/hold`, `/pool/settings`, this Mac's in the beat's answer |
-| The build page | a 307 to the lead (docs/pool.md §10, The build page) |
+| The build page | refused: the lead's alone (docs/pool.md §10, The build page) |
 | The records brief (jobs' `Out`, the view, `--expect-same`) | `GET /pool/brief` |
 
 ### 9.5 Leftovers

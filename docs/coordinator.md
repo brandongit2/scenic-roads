@@ -164,8 +164,8 @@ Common rules:
   paused alone, its menu saying so with Resume this Mac, the same ask file as `scenic resume
   --here` (`hold-request.json`); the Jobs tab's schedule chips a paused, out-of-touch or
   on-battery Mac's lanes) shows the build to anyone the Mac answers, with no key: in the
-  pool the lead serves it (docs/pool.md §10); a member's port sends it there with a 307, or shows a
-  small page of its own while the lead isn't reached (docs/pool.md §10, The build page). It
+  pool the lead serves it (docs/pool.md §10); a member's port refuses it (docs/pool.md §10, The
+  build page). It
   runs none of the build's work. Its data and the owner's asks are under `/api/` (`coord::API`). A page on any device the Mac answers may pause the build (`/api/pause`), accept a
   held unit's warnings (`/api/inputs`), cancel a job and try a failed target again (`/api/act`),
   and change the owner's settings (`/api/settings`, below), each at the lead (a Mac's own settings
@@ -229,7 +229,7 @@ Common rules:
   at `/job/<epoch>-<n>` (`/build/job/…` through Caddy), any id, no key: one job run, from the lead's
   `GET /api/job/<id>` (docs/formats.md, Job spans), its step's last records (`/api/timings`, a
   page's to read as `/api/history` is), and its Mac's measures (that Mac's `/api/live`). A member's
-  port sends it to the lead (memberpage: like the page's files). The schedule's jobs link to it.
+  port refuses it (memberpage: like the page's files). The schedule's jobs link to it.
 - **HTTPS** through `tailscale serve` (docs/pool.md §14), or the M6's
   https://map.brandontsang.net/build (Caddy, docs/macs.md), gives a secure context;
   plain HTTP on the tailnet still works. The page's files and requests are relative
@@ -249,12 +249,12 @@ Common rules:
   page was served without one.
   - **A one-off cleanup** (task #1117) of the service worker the page had, for a device that still
     has it: `sw.js` is now a worker that ends itself (no page registers it; a member's port answers
-    it too, not with a redirect, which fails a worker's update). A device's next update check of the
+    it too, not with a refusal, which fails a worker's update). A device's next update check of the
     old worker (a page loaded; an old page open for days checks when it comes back to the front and
     half-hourly) takes it, and it deletes the old one's `shell-<version>` caches, unregisters and
     reloads the pages it held into the new page. The page itself also unregisters the worker of its
     own folder (through Caddy, `/build/`: the map's at `/` stays) and deletes those caches. Both
-    can go (`sw.js`, its `PAGE` entry and memberpage's arm; index.html's two lines) once every device
+    can go (`sw.js`, its `PAGE` entry and its arm in memberpage::the_leads; index.html's two lines) once every device
     that had the page as an app (the owner's phone, iPad and Macs) has opened it since this app was
     published.
 

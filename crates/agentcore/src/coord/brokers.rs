@@ -85,8 +85,7 @@ pub fn tailnet(o: &str) -> bool {
 
 /// The origins of a broker's pages: every address its page is served at (docs/pool.md §10, The build page, the
 /// owner's rule: the page works from any device), so a member allows the lead's page however it was
-/// opened. Its addresses (the tailnet's, its LAN name: a member's port sends a LAN device there,
-/// crate::coord::memberpage::location), its HTTPS page (`tailscale serve`), the tailnet's names for
+/// opened. Its addresses (the tailnet's, its LAN name), its HTTPS page (`tailscale serve`), the tailnet's names for
 /// it over HTTP (MagicDNS: the HTTPS page's name, full and short, at each address's port), its LAN
 /// addresses (`lan`: a device on the LAN typing one), and its `pages` (a proxy's public names).
 pub fn origins_of(b: &Broker) -> BTreeSet<String> {

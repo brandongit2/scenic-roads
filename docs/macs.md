@@ -152,7 +152,7 @@ as it starts, from the declared lead, and builds that role's parts (docs/agent-p
 | NAS mount, heal, the NAS calls' deadline | every Mac (jobs read and write the NAS) | — |
 | Pool thread (the declaration, the lead's records) | every Mac; on a member, no NAS call while its lead answers | the mini's `/pool/*`, by the beat |
 | Menu bar | every Mac: this Mac's status and the lead's line (The menu bar, below) | the lead's line in the beat's answer |
-| Build page and its data: pageview, forecast and its archive, Catalogues map, built tiles, region steps, phase shares, history | the mini | a member's port sends it there (docs/pool.md §10, The build page) |
+| Build page and its data: pageview, forecast and its archive, Catalogues map, built tiles, region steps, phase shares, history | the mini | the lead's alone: a member's port refuses it (docs/pool.md §10, The build page) |
 | Plan, checklist, regions' states, gate, inputs watch, redo | the mini | grants by `/work/ask` |
 | Coordinator, pool store, hand-off merge, the map's log and feed, publishing, GC, backup, catalogue and prune, the other `LEAD_ONLY` steps | the mini | `/pool/*`, `/work/*`, `/map/*` |
 | Map server and its mirror | the mini; a laptop's own on demand (The offline map, above) | devices: map.brandontsang.net; a laptop's own: http://localhost:7311 |
@@ -656,8 +656,7 @@ installed by `tools/app/install.sh`, updated by the updater).
 - `/api/downloads` gives the panel its state.
 
 **Devices: an iPhone, an iPad, the other Macs.** The map is the M6's (always on), over the
-tailnet: **https://map.brandontsang.net**, or `tailscale serve`'s
-`https://mac-mini-de-brandon.<tailnet>.ts.net:8443`. No other Mac runs a map server (task #874).
+tailnet: **https://map.brandontsang.net**. No other Mac runs a map server (task #874).
 - **map.brandontsang.net** (`tools/caddy`): its DNS record (Cloudflare, DNS only) is the M6's
   Tailscale address, so only the tailnet reaches it. The M6's Caddy (`brew install caddy`; the
   Mac's own, `local.caddy`, with the map's site installed with each release: Services, above)
@@ -678,8 +677,8 @@ tailnet: **https://map.brandontsang.net**, or `tailscale serve`'s
   so a new name is taken within a minute, no restart): DNS rebinding refused.
   An `Origin` must be the map's own page or this Mac's; CORS only to this Mac's own pages.
 - **The address** is `<home>/map-page` (`crates/server/src/remote.rs`): the first name in
-  `~/.config/scenic/names` (https), else HTTPS where `tailscale serve --bg --https=8443
-  http://127.0.0.1:7311` proxies the server, else the tailnet address. `scenic status` on the
+  `~/.config/scenic/names` (https), else HTTPS where `tailscale serve` proxies the
+  server, else the tailnet address. `scenic status` on the
   mini gives it. Only a proxy that says so (`X-Forwarded-For`) keeps its
   requests from passing for this Mac's own.
 - **An app** (`web/public/manifest.webmanifest`): Add to Home Screen. Its service worker

@@ -1025,9 +1025,18 @@ final class Flipped: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// This Mac's agent's build page (a sandbox's own: Info.plist's ScenicPage), opened in the browser
-/// by a held unit's Show on the build page.
-let buildPage = info["ScenicPage"] as? String ?? "http://127.0.0.1:8090/"
+/// The build page, the lead's alone (a member's port refuses it, docs/pool.md §10), opened in the
+/// browser by a held unit's Show on the build page: a sandbox's own (Info.plist's ScenicPage), else
+/// the lead as this Mac's agent keeps it (its `lead.json`: its HTTPS page, else its first address,
+/// as `scenic status`'s Build page), else this Mac's own agent.
+func buildPage() -> String {
+    if let p = info["ScenicPage"] as? String { return p }
+    let saved = (try? Data(contentsOf: home.appendingPathComponent("agent").appendingPathComponent("lead.json")))
+        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    if let p = saved?["page"] as? String, !p.isEmpty { return p }
+    if let u = (saved?["urls"] as? [String])?.first { return u.hasSuffix("/") ? u : u + "/" }
+    return "http://127.0.0.1:8090/"
+}
 
 /// This Mac's ask to its agent (crates/jobrt/src/control.rs), while it waits to be taken up: to
 /// pause (true) or go on (false).
@@ -1384,7 +1393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(acc)
             let show = NSMenuItem(title: "Show on the build page", action: #selector(openPage), keyEquivalent: "")
             show.target = self
-            show.representedObject = buildPage + "#inputs"
+            show.representedObject = buildPage() + "#inputs"
             sub.addItem(show)
             it.submenu = sub
             m.addItem(it)
