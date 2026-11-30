@@ -893,8 +893,8 @@ mod pairs {
     }
 }
 
-/// The lead's forecast as data (docs/pool.md §10: `state/build/term/<E>/forecast-input.json`,
-/// written each time the lead makes it): its input, and what the lead adds to `forecast`'s answer
+/// The lead's forecast as data (docs/pool.md §10: kept in the forecast inputs' days,
+/// `coord/forecast-inputs/<day>.jsonl.zst`, each time the lead makes it): its input, and what the lead adds to `forecast`'s answer
 /// (each step's time a target, the slots waiting on a tail). `Record::forecast` gives the lead's
 /// forecast on any Mac.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -5328,9 +5328,9 @@ mod tests {
         }
     }
 
-    /// Every archived forecast input under a project folder (SCENIC_FORECAST_INPUTS: its
-    /// `state/coord/forecast-inputs`, read only; SCENIC_FORECAST_FROM and SCENIC_FORECAST_TO, unix s,
-    /// the span, by default the archive's days kept to now)
+    /// Every kept forecast input in a forecast inputs' folder (SCENIC_FORECAST_INPUTS: the lead's
+    /// `coord/forecast-inputs`, or a copy, read only; SCENIC_FORECAST_FROM and SCENIC_FORECAST_TO,
+    /// unix s, the span, by default the backtest's, `fccheck::SPAN_S`, to now)
     /// timed as the lead runs it, a line each: its listing's CPU time and each of its three runs'
     /// (each on a thread of its own, as `forecast_by` runs them), cut or not at `BUDGET`
     /// (SCENIC_FORECAST_LIMIT_S another), the items placed of all. With SCENIC_FORECAST_HASH, its
@@ -5357,12 +5357,12 @@ mod tests {
         let (mut most, mut cuts, mut n) = (Duration::ZERO, 0, 0);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let to: u64 = std::env::var("SCENIC_FORECAST_TO").ok().and_then(|s| s.parse().ok()).unwrap_or(now);
-        // (Not said: the archive's days kept. Its reader opens each day's file of the span.)
+        // (Not said: the backtest's span. Its reader opens each day's file of the span.)
         let from: u64 = std::env::var("SCENIC_FORECAST_FROM")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(to.saturating_sub(crate::agent::fcinputs::KEEP_S));
-        for i in crate::agent::fcinputs::read(&store::nasfs::NasRoot::from_arg(&root), from, to) {
+            .unwrap_or(to.saturating_sub(crate::agent::fccheck::SPAN_S));
+        for i in crate::agent::fcinputs::read(std::path::Path::new(&root), from, to) {
             let r = i.record().unwrap();
             let inp = &r.input;
             if hash {

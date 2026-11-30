@@ -1649,7 +1649,7 @@ impl World {
     fn notes_taken(&mut self) {
         let mut by: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for k in 0..self.macs.len() {
-            let p = self.macs[k].dir.join("coord/history.jsonl");
+            let p = self.macs[k].dir.join("coord").join(crate::agent::poolstore::HISTORY);
             let h = crate::coord::history::History::load(crate::agent::seam::for_tests(), Some(&p));
             let mut seen = BTreeSet::new();
             for e in h.since(0, usize::MAX).into_iter().filter(|e| e.kind == "conditions" && e.noted.is_some()) {

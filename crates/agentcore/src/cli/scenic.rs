@@ -209,10 +209,6 @@ pub enum Cmd {
         /// due and goes on from the folder it reached. Without it every sweep runs whole
         #[arg(long, value_name = "FILE")]
         sweeps: Option<PathBuf>,
-        /// The lead's history (its coordinator's history.jsonl, the agent's): its finished days
-        /// packed into the NAS's archive (state/coord/history-archive/)
-        #[arg(long, value_name = "FILE")]
-        history: Option<PathBuf>,
         #[command(flatten)]
         root: Root,
     },
@@ -246,11 +242,12 @@ pub enum Cmd {
     /// totals and shares; the build's (its coordinator's log, asked of it from another Mac), or
     /// with --here this Mac's own jobs' alone
     Timings(Timings),
-    /// The archived forecasts held to what happened (docs/pool.md §7.9): each job's forecast start
+    /// The kept forecasts held to what happened (docs/pool.md §7.9): each job's forecast start
     /// and end against the history's, by step, Mac, horizon and code version (bias, median and
     /// 90th percentile of the absolute error), how often jobs ran in the order and on the Mac and
     /// slot forecast. With --replay, the backtest: the lead's recorded forecast inputs rerun with
-    /// the forecast as the code before made it and as it is, both held to the history. Reads only
+    /// the forecast as the code before made it and as it is, both held to the history. Reads the
+    /// pool's store (on the lead, or a copy of it: --store), only
     ForecastCheck {
         /// From (UTC): unix seconds, YYYY-MM-DD, YYYY-MM-DDTHH:MM, or back from now (12h, 3d);
         /// default 7d
@@ -259,9 +256,8 @@ pub enum Cmd {
         /// To (the same forms; default now)
         #[arg(long, value_name = "TIME")]
         to: Option<String>,
-        /// The backtest: the lead's forecast inputs archived in the span
-        /// (state/coord/forecast-inputs; before it the terms'
-        /// state/build/term/*/forecast-input.json), rerun old and new
+        /// The backtest: the lead's forecast inputs kept in the span (the store's
+        /// forecast-inputs/), rerun old and new
         #[arg(long)]
         replay: bool,
         /// With --replay: the test set's start (the same forms; default a day before the last
@@ -269,15 +265,18 @@ pub enum Cmd {
         #[arg(long, value_name = "TIME", requires = "replay")]
         split: Option<String>,
         /// With --replay: each forecast rerun as the code is also written to FILE, a JSON line
-        /// each, as the forecasts' archive keeps them (each target placed, the finish), to compare
-        /// one app's run with another's
+        /// each, as the store keeps the forecasts (each target placed, the finish), to compare one
+        /// app's run with another's
         #[arg(long, value_name = "FILE", requires = "replay")]
         entries: Option<PathBuf>,
         /// As JSON
         #[arg(long)]
         json: bool,
-        #[command(flatten)]
-        root: Root,
+        /// The pool's store: the lead's coordinator's folder, or a copy of it holding its history/,
+        /// forecasts/ and forecast-inputs/ (default: this Mac's agent's, the lead's store when this
+        /// Mac leads)
+        #[arg(long, value_name = "DIR")]
+        store: Option<PathBuf>,
     },
     /// The build page's Catalogues map as this Mac's agent last kept it (docs/pool.md §10): each
     /// batch of the map's log, its number, time and the map tiles it published, as JSON (what
@@ -479,7 +478,8 @@ pub enum TimingsCmd {
         /// The last N catalogues
         #[arg(long, value_name = "N", default_value_t = 10)]
         last: usize,
-        /// A history file (default: the NAS's, else this Mac's coordinator's)
+        /// A history file (default: the pool's store's history on this Mac when it leads, else the
+        /// lead's coordinator's, asked)
         #[arg(long, value_name = "FILE")]
         file: Option<PathBuf>,
         /// As JSON

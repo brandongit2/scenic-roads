@@ -357,8 +357,8 @@ The Jobs tab's stages are the one exception.
   touch screen; zoomed by a trackpad's pinch (ctrl+wheel in Chrome, gesture events in Safari),
   Opt+wheel on a mouse, two fingers' pinch on a touch screen, about the pointer; 10 min at the
   narrowest. Each track is a canvas: its segments are data, those in view drawn on it once a frame
-  as the view moves, so a pan or zoom lays nothing out (measured 26 Oct in Chrome, windowed at 120 Hz, a week with ~4,200 segments: a frame 8.3 ms median, 10 ms at the 95th percentile while a sideways wheel pans or a pinch zooms, under 1 ms of script; before, as each segment an element, 17–18 ms at the 95th). At its far left end an archive sign: older history is in the archive
-  (`state/coord/history-archive`), not reachable from the page. A job that ran alone in its segment
+  as the view moves, so a pan or zoom lays nothing out (measured 26 Oct in Chrome, windowed at 120 Hz, a week with ~4,200 segments: a frame 8.3 ms median, 10 ms at the 95th percentile while a sideways wheel pans or a pinch zooms, under 1 ms of script; before, as each segment an element, 17–18 ms at the 95th). At its far left end an archive sign: older history is kept on the lead's
+  disk (`agent/coord/history/`, docs/storage.md, The pool's store), not reachable from the page. A job that ran alone in its segment
   (not packed with others at the zoom) or one running is a link to its page (task #1105, below): a
   real `<a target="_blank">` laid over the segment under the pointer (a finger's tap too), so a
   click or a tap opens it in a new tab and Cmd-click, a middle click and the menu's copy work; a

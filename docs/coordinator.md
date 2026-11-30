@@ -214,7 +214,7 @@ Common rules:
   events, the file stream and the internet by website: `activity.js`); Details (leases, waits, each Mac's capacity, workers, the steps table with each step's measured
   phase shares: the lead's status's `phase_shares`, docs/pool.md §10). It reads
   `/api/steps` once (the steps table: every word about a step), `/api/swarm` every 10 s and
-  `/api/history` incrementally (and further back, a chunk at a time, for the schedule's past jobs: the week's, from the coordinator's memory; older ones are in the NAS's archive, which the page doesn't read); `/api/regions` (each region's folders, download size and
+  `/api/history` incrementally (and further back, a chunk at a time, for the schedule's past jobs: the week's, from the coordinator's memory; older ones are in the lead's older day files, which the page doesn't read); `/api/regions` (each region's folders, download size and
   outline: docs/pool.md §10, Regions) when the map changes, else every ten minutes (an answer
   the same as the last, its map and version, isn't shown again);
   each Mac's measures over time (its vitals, each core's share now among them; on the lead also the NAS's disks and the pool's NAS traffic), and its internet's counts by host and last transfers, from its own port's `/api/live` (docs/pool.md §10, Live; the Machines and NAS tabs ask each Mac's every 1.5 s while shown);

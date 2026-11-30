@@ -1,5 +1,6 @@
-//! `scenic forecast-check` (docs/pool.md §7.9, task #621): the archived forecasts (crate::agent::fcarchive)
-//! held to what happened (the history's jobs, crate::coord::history).
+//! `scenic forecast-check` (docs/pool.md §7.9, task #621): the kept forecasts (crate::agent::fcarchive)
+//! held to what happened (the history's jobs, crate::coord::history), each read from the pool's
+//! store over any span (crate::agent::poolstore).
 //!
 //! A job done is a history's worker job (its "lease", then its "done" ok, by lease) or a lead's
 //! ("end" ok: from its time less its `secs`): its Mac (the worker's name, a lead's slot's `#k`
@@ -22,8 +23,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-/// The span a check reads by default (s back from now): the forecasts' archive and the forecast
-/// inputs' (the days it keeps: crate::agent::fcinputs::KEEP_S).
+/// The span a check reads by default (s back from now): the forecasts' and the forecast inputs'
+/// last week (`--from` reads any span: every day is kept).
 pub const SPAN_S: u64 = 7 * 86_400;
 
 /// A job done, as the history says it: its slot (the history's worker), its Mac.
@@ -341,41 +342,6 @@ pub fn dedup(mut events: Vec<Event>) -> Vec<Event> {
     events.sort_by_key(key);
     events.dedup_by(|a, b| key(a) == key(b));
     events
-}
-
-/// The forecast inputs made from `from` to `to`, in time order: the archive's (crate::agent::fcinputs),
-/// and the terms' (`state/build/term/<E>/forecast-input.json`, each term's last: docs/pool.md §10,
-/// written before the archive while a member read the page's files on the NAS) at times it hasn't,
-/// a term's file last written over an hour before `from` not read (`SKEW_S`). One that doesn't read
-/// is skipped, said.
-pub fn inputs(root: &store::nasfs::NasRoot, from: u64, to: u64) -> Vec<Input> {
-    const SKEW_S: u64 = 3600;
-    let mut out = super::fcinputs::read(root, from, to);
-    let archived: std::collections::BTreeSet<u64> = out.iter().map(|i| i.at).collect();
-    for t in root.join("state/build/term").read_dir().unwrap_or_default() {
-        let Some(term) = t.path.file_name().and_then(|n| n.parse().ok()) else { continue };
-        let f = t.path.join("forecast-input.json");
-        // (An input is written once made, so a file last written before `from` holds none in the
-        // span: not read, an hour's margin for the clocks of the Mac that wrote it and the NAS's.
-        // Task #1527: the 352 terms' files, 276 MB, were most of a backtest's time, read on every
-        // run for spans after them all.)
-        let written = f
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        if written.is_some_and(|w| w.as_secs() + SKEW_S < from) {
-            continue;
-        }
-        let Ok(b) = f.read() else { continue };
-        match Input::of_bytes(term, b) {
-            Ok(i) if (from..to).contains(&i.at) && !archived.contains(&i.at) => out.push(i),
-            Ok(_) => {}
-            Err(e) => eprintln!("forecast-check: {}: {e}", t.path.file_name().unwrap_or("?")),
-        }
-    }
-    out.sort_by_key(|i| i.at);
-    out
 }
 
 /// `inputs` rerun (in time order, each read as it comes: one that doesn't read is skipped, said)
@@ -1174,25 +1140,14 @@ mod tests {
         assert_eq!(back[0].placed().len(), 3);
     }
 
-    /// Task #1527: a term's file last written over an hour before the span isn't read (its input
-    /// would be in it, so a read would show); one written inside it, or within the hour's margin
-    /// before, is. The backtest says what it decoded and forecast.
+    /// Task #1527: the backtest says what it decoded and forecast.
     #[test]
-    fn a_terms_file_written_before_the_span_isnt_read() {
-        let d = tempfile::tempdir().unwrap();
+    fn the_backtest_says_what_it_decoded_and_forecast() {
         let from = 1_000_000_000;
-        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
-        for (term, now, written) in
-            [(1, from + 1_000, from - 7_200), (2, from + 2_000, from + 2_000), (3, from + 3_000, from - 1_800)]
-        {
-            let dir = d.path().join(format!("state/build/term/{term}"));
-            std::fs::create_dir_all(&dir).unwrap();
-            let f = dir.join("forecast-input.json");
-            std::fs::write(&f, rec(now, 0..2).bytes().unwrap()).unwrap();
-            std::fs::File::options().write(true).open(&f).unwrap().set_modified(at(written)).unwrap();
-        }
-        let got = inputs(&store::nasfs::NasRoot::local_for_test(d.path()), from, from + 10_000);
-        assert_eq!(got.iter().map(|i| (i.term, i.at)).collect::<Vec<_>>(), vec![(2, from + 2_000), (3, from + 3_000)]);
+        let got: Vec<Input> = [(2, from + 2_000), (3, from + 3_000)]
+            .into_iter()
+            .map(|(term, now)| Input::of_bytes(term, rec(now, 0..2).bytes().unwrap()).unwrap())
+            .collect();
         let b = backtest(crate::agent::seam::for_tests(), &got, &[], from, from + 10_000, from + 2_500, "app");
         let runs = if forecast::BEFORE_HAS_PATH { 2 } else { 1 };
         assert_eq!((b.spent.decodes, b.spent.forecasts), (2 * runs, 2 * runs));

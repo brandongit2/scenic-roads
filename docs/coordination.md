@@ -71,19 +71,15 @@ on one disk.
 | The records' brief | `GET /pool/brief` (`ETag` its (epoch, seq)) | the last save's, gzipped, in memory | `state/build/brief.json`, written each save for the map server and the CLI |
 | The records | — | `agent/pool/records.json`, the lead's disk copy | `state/build/records.json`, written whole each save (pool.md §6.2) |
 | GC's queue and cursors | `/gc/chunk`, `/gc/gone`, `/gc/orphans`, `/gc/removing` (docs/storage.md, GC) | the lead's GC queue | — |
-| The history | `/api/history` (the page's, from the coordinator's memory; the CLI's on another Mac, with `data`, from its file); a member's notes in its beat (`notes`, decision 4) | the coordinator's memory (the week's events, without their `data`) and its `history.jsonl` (the week's, whole) (pool.md §7.5, §10) | each finished day packed into the archive by the daily `gc` job, `state/coord/history-archive/<day>.tar` |
+| The history | `/api/history` (the page's, from the coordinator's memory; the CLI's on another Mac, with `data`, from its file); a member's notes in its beat (`notes`, decision 4) | the coordinator's memory (the week's events, without their `data`) and its day files, `coord/history/<day>.jsonl`, every day's whole, kept for good (pool.md §7.5, §10; docs/storage.md, The pool's store) | none |
 | How to reach the lead | the beat's answer while it leads (`reach`: its addresses and page) | each Mac's agent keeps its lead's contact in its folder (`lead.json`, `coordwire::lead`) | none: with no `lead.json` (a new Mac) or one naming another member than the declaration, or a root that doesn't answer, the declared lead's host is reached by its tailnet address (as `tailscale status` lists that host) and its LAN name, with the pool's token (`state/coord/token`); a root that answers and declares no lead, none |
 
 ### 3.2 On the NAS
 
-On the NAS, as bulk, archive or rebuild data (nothing the lead alone reads: its contact, its status,
-its store, the NAS budget's probes and the history are its own, §3.1, task #1119):
+On the NAS, as bulk or rebuild data (nothing the lead alone reads: its contact, its status, its
+store, the NAS budget's probes, the history, the forecasts and the live stats are its own, §3.1;
+docs/storage.md, The pool's store):
 
-- **History archives** `state/coord/history-archive/<day>.tar`, one big file a day: the lead's
-  history's finished days (its member's file in each), packed by the daily `gc` job from its
-  coordinator's `history.jsonl` (`--history`, `agent::histarchive`). A lead whose disk is lost
-  loses the history since the last run (today's, at most a day and a half's); a lead moved by hand
-  takes it with its `coord/` (pool.md §6.1).
 - **The token** `state/coord/token`: read at every agent's start (`agent::membership::seed`), and made
   there, create-new, only by an agent finding none (the first one's stays).
 - **Read-only inputs** (`inputs/`, `inputs/keys.env`).
@@ -333,14 +329,14 @@ Mac didn't say the new piece's word in its beat, and was deleted by the rule for
 
 ## 9. The NAS's leftover files
 
-No app writes these, and none reads them but as said below. Removing any of them is one job on
-the NAS over SSH (`rm -r`; SMB removes file by file, and a held file's aside can't be removed for
-hours), never the agent's loop.
+No app writes these, and none reads them but as said below.
 
-- **keep**: `state/build/term/<E>/forecast-input.json`, E 232 to 673 (352 folders, ~283 MB), which
-  `agent::fccheck::inputs` reads for the backtest where the forecast inputs' archive
-  (`state/coord/forecast-inputs/`, from 4 Nov) lacks them, until the archive covers them or the
-  check no longer reads term folders.
+- **moved to the lead, then removed by the app**: the history's, forecasts' and live stats' archives
+  (`state/coord/history-archive/`, `forecasts-archive/`, `forecasts/`, `forecast-inputs/`,
+  `state/live-archive/`) and the term folders' `state/build/term/<E>/forecast-input.json`.
+  The lead's agent imports them into its store once, checks every line against the NAS's copy, and
+  only then removes that copy, file by file by name (`agent::nasimport`; docs/storage.md, The
+  pool's store).
 
 ## 10. Decisions
 
@@ -366,12 +362,12 @@ PM, 30 Oct, with what was built:
      no count caps it (a count would be a limit hidden from the page), and the page has the 7 days
      it says. A burst (a re-plan's tens of thousands of leases) is held its week like any event;
      the clock set back holds what came since for that much longer. Why no `data`: only
-     publishing's times read it, from the file and the archive. Older than the week: the NAS's archive, which the page doesn't read (its
+     publishing's times read it, from the day files. Older than the week: the same day files, which the page doesn't read (its
      schedule's card says so) and `scenic timings publish` and the forecast check do.
-   - **After a restart** the coordinator reads its file once, a line at a time, before it listens
-     (168 ms for the 39 MB file of 13 Nov; ~2 s at ten times): no "loading" state is needed, the
-     first answer has the week. One numbering, the coordinator's, whose numbers go on across its
-     restarts (they're in the file): a page keeps its cursor, and `/api/tocome`'s `after` is in
+   - **After a restart** the coordinator reads the week's day files once, a line at a time, before
+     it listens (168 ms for the week's 39 MB of 13 Nov; ~2 s at ten times): no "loading" state is
+     needed, the first answer has the week. One numbering, the coordinator's, whose numbers go on
+     across its restarts (they're in the files): a page keeps its cursor, and `/api/tocome`'s `after` is in
      it (no renumbering on another Mac: the page is the lead's alone).
    - **A member's notes ride in its beat** (`crate::coord::notes`): the events only a member sees
      reach the lead no other way (its agent's start, its conditions changing, its build caches
@@ -389,10 +385,9 @@ PM, 30 Oct, with what was built:
      answered as before (its events stay on it, as they did). In a member's memory only: a note
      made in the seconds before its agent stops is lost with it. A member's broker keeps its
      history in memory alone.
-   - **The NAS's day files**: none is written since task #1119. The lead's `history.jsonl` stays
-     the one file (written by its coordinator, a line an event, no `fsync`; rewritten whole with
-     the week's lines once it holds twice as many), for the archive (`agent::histarchive`, packed by
-     the daily `gc` job: one tar a day on the NAS) and for publishing's times on another Mac
-     (`/api/history` with `data`, read from the file on demand, never the page's).
+   - **The day files** are the lead's alone, on its disk: `coord/history/<day>.jsonl`, written by
+     its coordinator, a line an event appended to the day of its time, no `fsync`, never rewritten
+     and kept for good, read for publishing's times on another Mac (`/api/history` with `data`,
+     read from the files on demand, never the page's). None is on the NAS.
 5. **A switch was deleted only once it read on for every member;** one still off anywhere became a
    setting (`/pool/settings`).

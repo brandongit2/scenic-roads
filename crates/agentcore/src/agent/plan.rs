@@ -1577,8 +1577,6 @@ impl Planner {
                 s(&keep),
                 "--sweeps".into(),
                 s(&sweeps),
-                "--history".into(),
-                s(&self.o.home.join("coord/history.jsonl")),
             ];
             out.push(JobSpec {
                 id: "gc".into(),
@@ -2090,7 +2088,7 @@ impl Planner {
             if notes.began() != b {
                 let own = self.coord.as_ref().map(|c| c.history()).unwrap_or_default();
                 if notes.begin(b, &own, now_s()) {
-                    notes.seed_from_nas(root.clone());
+                    notes.seed_from_days(poolstore::coord_dir(&self.o.home).join(poolstore::HISTORY));
                 }
             }
             let tiles: Vec<(String, String)> =

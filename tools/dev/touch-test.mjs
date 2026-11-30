@@ -29,7 +29,7 @@
 //                     them); the Regions tab's stage bars then checked saying what's left by them
 //   --member NAME     the map's "Show only for" set to NAME: its queued tiles counted, a card of
 //                     one found, screenshots (chrome-member*), then set back
-//   --history FILE    /api/history answered from FILE (the coordinator's history.jsonl, an event a
+//   --history FILE    /api/history answered from FILE (a coordinator's history day file, an event a
 //                     line), its times moved so its last event is now, `since` and `max` honoured;
 //                     /api/swarm's `seq` and `epoch` then FILE's (the schedule's past jobs and the
 //                     arrows between them by what each waited on, #791)

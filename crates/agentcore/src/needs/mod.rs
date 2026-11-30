@@ -2213,7 +2213,7 @@ mod tests {
     /// day from `SCENIC_NEEDS_DAY0` (unix s), `SCENIC_NEEDS_DAYS` of them, a book of the runs that
     /// ended before it (its costs, its records' facts and each Mac's speed from the records that
     /// ended before it), predicting each target granted that day the way its step runs now. Reads
-    /// `costs.json` (the lead's costs, `read_costs`), `history.jsonl` (its coord/history.jsonl) and
+    /// `costs.json` (the lead's costs, `read_costs`), `history/` (its coord/history/, the day files) and
     /// `timings.jsonl` (its coord/timings.jsonl) in `SCENIC_NEEDS_BACKTEST`; writes `new.jsonl`,
     /// a line a target: its day, key, step, worker, threads and the time, memory, NAS bytes and
     /// busy cores predicted. `SCENIC_NEEDS_TUNINGS` (`<label>:<knob>=<value>,…;…`, the knobs
@@ -2228,9 +2228,7 @@ mod tests {
         };
         let dir = std::path::Path::new(&dir);
         let all = read_costs(&dir.join("costs.json")).unwrap();
-        let text = std::fs::read_to_string(dir.join("history.jsonl")).unwrap();
-        let events: Vec<crate::coord::history::Event> =
-            text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let events = crate::coord::history::read_span(&dir.join(crate::agent::poolstore::HISTORY), 0, u64::MAX);
         let log = std::fs::read_to_string(dir.join("timings.jsonl")).unwrap();
         let recs: Vec<(f64, &str)> = log
             .lines()
@@ -2611,7 +2609,7 @@ mod tests {
     /// it, on the threads it starts on (`at_start`), and as counted once grown to the threads it
     /// ran on (`at_ran`), with what it took (`peak`), its grant (`at`), its time and whether a
     /// cold start. Reads
-    /// `costs.json` (`read_costs`), `floors.json` (the lead's floors by cost key), `history.jsonl`
+    /// `costs.json` (`read_costs`), `floors.json` (the lead's floors by cost key), `history/` (the day files)
     /// and `timings.jsonl` in `SCENIC_ADMIT_REPLAY`; writes `<SCENIC_ADMIT_LABEL>.jsonl` (default
     /// `admit`), at `SCENIC_ADMIT_MEM_PCT` (`needs-mem-pct`) and `SCENIC_ADMIT_THREAD_SHARE`
     /// (`needs-thread-share`; not set, their defaults); `replay_admission_packed_into_rooms` packs
@@ -2629,9 +2627,7 @@ mod tests {
         let all = read_costs(&dir.join("costs.json")).unwrap();
         let floors_all: BTreeMap<String, Floor> =
             serde_json::from_str(&std::fs::read_to_string(dir.join("floors.json")).unwrap()).unwrap();
-        let text = std::fs::read_to_string(dir.join("history.jsonl")).unwrap();
-        let events: Vec<crate::coord::history::Event> =
-            text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let events = crate::coord::history::read_span(&dir.join(crate::agent::poolstore::HISTORY), 0, u64::MAX);
         let log = std::fs::read_to_string(dir.join("timings.jsonl")).unwrap();
         let recs: Vec<(f64, &str)> = log
             .lines()

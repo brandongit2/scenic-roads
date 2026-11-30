@@ -194,17 +194,18 @@ fn timings(a: &cli::Timings) -> Result<()> {
 }
 
 /// `scenic timings publish [--last N]`: publishing end to end (agentcore::pubtimes), from the
-/// build's history (the NAS's archive and the lead's own: this Mac's coordinator's, else asked of
-/// the lead; `--file` a history file): each
-/// catalogue of the last N (10) and its z6 tiles, then the medians.
+/// build's history (the pool's store's on this Mac when it leads, else asked of the lead; `--file`
+/// a history file): each catalogue of the last N (10) and its z6 tiles, then the medians.
 fn timings_publish(last: usize, file: Option<&Path>, json: bool, places: &cli::Places) -> Result<()> {
-    use agentcore::pubtimes;
+    use agentcore::agent::poolstore;
+    use agentcore::pubtimes::{self, HistoryFrom};
     let home = home_or_default(&places.home);
-    let root = root(&places.root, false).ok();
     let days = 8;
+    let own = poolstore::coord_dir(&home).join(poolstore::HISTORY);
     let events = match file {
-        Some(f) => pubtimes::load_history(None, Some(f), days),
-        None => pubtimes::load_history(root.as_ref(), Some(&home.join("coord/history.jsonl")), days),
+        Some(f) => pubtimes::load_history(HistoryFrom::File(f), days),
+        None if own.is_dir() => pubtimes::load_history(HistoryFrom::Days(&own), days),
+        None => pubtimes::load_history(HistoryFrom::Lead, days),
     };
     let (cats, units) = pubtimes::chains(&events);
     if json {
@@ -1696,7 +1697,7 @@ fn cli_main() -> Result<()> {
         }
         Some(Cmd::NasRoom { what, root }) => nas_room(what.as_deref(), &root.root),
         Some(Cmd::Memory { what, places }) => memory(what.as_deref(), &places.home),
-        Some(Cmd::Gc { dry_run, depth_keep, sweeps, history, root: r }) => {
+        Some(Cmd::Gc { dry_run, depth_keep, sweeps, root: r }) => {
             // (The depth's targets not read: said, and no depth name dropped this run.)
             let keep = depth_keep.as_deref().and_then(|p| {
                 gc::DepthKeep::read(p, now_s())
@@ -1706,8 +1707,7 @@ fn cli_main() -> Result<()> {
             });
             jobrt::timings::job("gc", || {
                 gc::set_way(pipeline::agent::theplan::the_plan().cost_version(gc::STEP));
-                let asked =
-                    gc::Asked { dry_run, depth: keep.as_ref(), sweeps: sweeps.as_deref(), history: history.as_deref() };
+                let asked = gc::Asked { dry_run, depth: keep.as_ref(), sweeps: sweeps.as_deref() };
                 // (Every removal marked deleted on the lead's GC queue first: gc::Lead.)
                 let root = root(&r.root, true)?;
                 let lead = gc::TheLead::find(&root);
@@ -1745,8 +1745,8 @@ fn cli_main() -> Result<()> {
         Some(Cmd::Timings(a)) => timings(&a),
         Some(Cmd::Steps { json }) => steps(json),
         Some(Cmd::Inputs(a)) => inputs(&a),
-        Some(Cmd::ForecastCheck { from, to, replay, split, entries, json, root: r }) => {
-            forecast_check(from, to, replay.then_some((split, entries)), json, &r.root)
+        Some(Cmd::ForecastCheck { from, to, replay, split, entries, json, store }) => {
+            forecast_check(from, to, replay.then_some((split, entries)), json, store)
         }
         Some(Cmd::Catalogues { after, home }) => {
             use agentcore::agent::cataloguesview::{CataloguesView, KEPT};
@@ -2052,18 +2052,19 @@ mod tests {
     }
 }
 
-/// `scenic forecast-check`: the archived forecasts made from `from` to `to` held to the history's
-/// jobs that ended then (agent::fccheck); with `replay` (its test set's start, if said, and the
-/// file its new forecasts are written to, if said), the backtest of the forecast inputs made then
-/// (agent::fcinputs, and the terms' from before it).
+/// `scenic forecast-check`: the kept forecasts made from `from` to `to` held to the history's jobs
+/// that ended then (agent::fccheck); with `replay` (its test set's start, if said, and the file its
+/// new forecasts are written to, if said), the backtest of the forecast inputs made then
+/// (agent::fcinputs). All read from the pool's store `store` (default this Mac's agent's
+/// coordinator's folder: the lead's store on the lead).
 fn forecast_check(
     from: Option<String>,
     to: Option<String>,
     replay: Option<(Option<String>, Option<PathBuf>)>,
     json: bool,
-    r: &Option<PathBuf>,
+    store: Option<PathBuf>,
 ) -> Result<()> {
-    use agentcore::agent::{fcarchive, fccheck};
+    use agentcore::agent::{fcarchive, fccheck, fcinputs, poolstore};
     let now = now_s();
     let at = |s: &Option<String>, or: u64| -> Result<u64> {
         match s {
@@ -2074,17 +2075,22 @@ fn forecast_check(
     };
     let (from, to) = (at(&from, now.saturating_sub(fccheck::SPAN_S))?, at(&to, now)?);
     anyhow::ensure!(from < to, "--from is not before --to");
-    let root = root(r, false)?;
+    let store = store.unwrap_or_else(|| poolstore::coord_dir(&app_home().join("agent")));
+    let history = store.join(poolstore::HISTORY);
+    anyhow::ensure!(
+        history.is_dir(),
+        "{}: no pool's store here (run it on the lead, `ssh m6`, or on a copy of its coord folder: --store)",
+        store.display()
+    );
     // (A day before `from` too: what each step's pace reads.)
     let days = now.saturating_sub(from) / 86_400 + 2;
-    // (The NAS's archive, and the lead's own: this Mac's coordinator's file, else asked of the lead.)
-    let own = app_home().join("agent/coord/history.jsonl");
     let t = std::time::Instant::now();
-    let events = fccheck::dedup(agentcore::pubtimes::load_history(Some(&root), Some(&own), days));
+    let events =
+        fccheck::dedup(agentcore::pubtimes::load_history(agentcore::pubtimes::HistoryFrom::Days(&history), days));
     let history_s = t.elapsed().as_secs_f64();
     if let Some((split, entries)) = replay {
         let t = std::time::Instant::now();
-        let inputs = fccheck::inputs(&root, from, to);
+        let inputs = fcinputs::read(&store.join(poolstore::INPUTS), from, to);
         let read_s = t.elapsed().as_secs_f64();
         anyhow::ensure!(!inputs.is_empty(), "no forecast input recorded in the span");
         let last = inputs.iter().map(|i| i.at).max().unwrap_or(to);
@@ -2112,7 +2118,7 @@ fn forecast_check(
         }
         return Ok(());
     }
-    let entries = fcarchive::read(&root, from, to);
+    let entries = fcarchive::read(&store.join(poolstore::FORECASTS), from, to);
     let rep = fccheck::check(&entries, &events, from, to);
     if json {
         println!("{}", serde_json::to_string_pretty(&rep)?);

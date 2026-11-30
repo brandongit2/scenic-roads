@@ -175,12 +175,6 @@ pub struct Report {
     /// check), and those that weren't (left pending, named in the warnings).
     pub pending_verified: usize,
     pub pending_failed: usize,
-    /// Days of the history packed into `state/coord/history-archive/<day>.tar` this run.
-    pub history_days_archived: usize,
-    /// Days of the forecasts' archive packed into `state/coord/forecasts-archive/<YYYY-MM>.tar`.
-    pub forecast_days_archived: usize,
-    /// Days of the forecast inputs' archive removed (crate::agent::fcinputs::KEEP_S), or counted.
-    pub forecast_input_days_removed: usize,
     /// What it passed over and why (the agent's status says them as the job's note).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -683,8 +677,8 @@ pub const INPUTS_KEEP_S: u64 = 14 * 86400;
 /// How long a retired pass's other files (the planet download) stay once the newer pass is
 /// complete: a fresh pass can still be compared with the one before.
 pub const PLANET_KEEP_S: u64 = 14 * 86400;
-/// How often the duties' pass begins (`duties`): the history packs a day at a time, and the
-/// uploads' checks and the names to drop keep up with a day's jobs.
+/// How often the duties' pass begins (`duties`): the uploads' checks and the names to drop keep
+/// up with a day's jobs.
 pub const DUTIES_EVERY_S: u64 = 86400;
 
 /// The sweeps in the order a run takes them, and how long after one pass ended the next begins:
@@ -756,9 +750,6 @@ pub struct Asked<'a> {
     /// Where its sweeps' passes are kept (`SWEEPS_FILE`, the agent's): each sweep runs when due and
     /// goes on where it reached. None (a run by hand): every sweep runs whole, nothing kept.
     pub sweeps: Option<&'a std::path::Path>,
-    /// The lead's history (its coordinator's `coord/history.jsonl`, the agent's): its finished days
-    /// packed into the NAS's archive (crate::agent::histarchive). None: none packed.
-    pub history: Option<&'a std::path::Path>,
 }
 
 /// What a run acts through: the plan (its write sets, the depth's layers), the lead, its safe
@@ -1235,9 +1226,8 @@ fn age_s(t: SystemTime) -> u64 {
 }
 
 /// The duties, once a day (`DUTIES_EVERY_S`): the names to drop (removed steps', the depth's
-/// orphans, the pending uploads the build doesn't read), the history's and the forecasts' archives,
-/// the forecast inputs' old days, and the uploads still pending
-/// checked on the NAS, last. Each a failure said, never failing GC; each goes on where it stopped
+/// orphans, the pending uploads the build doesn't read), and the uploads still pending checked on
+/// the NAS, last. Each a failure said, never failing GC; each goes on where it stopped
 /// (what it did saved as it went), so a pass cut short at a safe point is taken again whole.
 fn duties(root: &store::nasfs::NasRoot, asked: &Asked, the_plan: &dyn Plan, rep: &mut Report) -> Result<Flow> {
     let dry_run = asked.dry_run;
@@ -1250,32 +1240,6 @@ fn duties(root: &store::nasfs::NasRoot, asked: &Asked, the_plan: &dyn Plan, rep:
         Err(e) => rep.warnings.push(format!("names not dropped: {e:#}")),
     }
     std::fs::remove_dir_all(&scratch).ok();
-    // The history's old days, one tar a day (task #531).
-    match super::histarchive::run(root, asked.history, crate::agent::jobs::now_s(), dry_run, &yield_point) {
-        Ok(h) => {
-            meta(h.listed, h.stats, h.tmp_removed as u64 + h.days_archived as u64);
-            rep.history_days_archived = h.days_archived;
-            rep.warnings.extend(h.warnings);
-        }
-        Err(e) => rep.warnings.push(format!("history not archived: {e:#}")),
-    }
-    // The forecasts' archive's old days, one tar a month, kept for good (task #621).
-    match super::fcarchive::pack(root, crate::agent::jobs::now_s(), dry_run, &yield_point) {
-        Ok(h) => {
-            meta(h.archive.listed, h.archive.stats, h.files_removed as u64 + h.archive.tmp_removed as u64);
-            rep.forecast_days_archived = h.archive.days_archived;
-            rep.warnings.extend(h.archive.warnings);
-        }
-        Err(e) => rep.warnings.push(format!("forecasts not archived: {e:#}")),
-    }
-    // The forecast inputs' archive's days before the backtest's span (task #933).
-    match super::fcinputs::prune(root, crate::agent::jobs::now_s(), dry_run) {
-        Ok(h) => {
-            meta(h.listed, 0, h.files_removed as u64);
-            rep.forecast_input_days_removed = h.files_removed;
-        }
-        Err(e) => rep.warnings.push(format!("forecast inputs not pruned: {e:#}")),
-    }
     let nas_root = store::nas::on_nas(&root.unchecked_path());
     let ssh = nas_ssh();
     let ssh: Vec<&str> = ssh.iter().map(String::as_str).collect();

@@ -380,8 +380,9 @@ from the first (`edit_held`).
   status's (`drop_forecast`), never run again for the page; so
   the page's forecast is about a minute old, plus the next run's time, as the status's is (its `at` taken
   as its run starts; docs/pool.md §10, the page's data).
-- **The history** (`coord::history`): the last week's events on the lead's disk
-  (`coord/history.jsonl`) and in its coordinator's memory: jobs, leases, tasks, map tiles planned,
+- **The history** (`coord::history`): every day's events on the lead's disk, a file a day
+  (`coord/history/<day>.jsonl`: docs/storage.md, The pool's store), the last week's in its
+  coordinator's memory: jobs, leases, tasks, map tiles planned,
   map updates, pauses, workers, agents, conditions, cache clears and freeings (a member's noted to
   the lead with its beats: docs/coordination.md decision 4). Summed by the hour for the build page, and the
   forecast's measure of members' pace and of the map updates' time.
@@ -492,7 +493,7 @@ https://map.brandontsang.net, docs/macs.md, Devices; task #874).
   backoff (an hour by default, doubling to 32 h: docs/pool.md §7.5).
 - **The coordinator's state** (leases, costs, the pause) is in the store on the lead's disk
   (`agent/coord/store/`, docs/coordination.md §4); the workers' token and accepted devices are the pool's
-  (`state/coord/`); the history is the lead's coordinator's file on its disk (`agent/coord/history.jsonl`, the week's), each finished day packed into one tar in `state/coord/history-archive/` by GC (docs/pool.md §7.5).
+  (`state/coord/`); the history is the lead's coordinator's on its disk, a file a day kept for good (`agent/coord/history/<day>.jsonl`, docs/storage.md, The pool's store).
 - **Every job hands off:** under a lease `<epoch>-<id>` it saves into `agent/pool/jobs/<epoch>-<id>/`
   (`SCENIC_HANDOFF`, `buildstore::handoff`), then as an entry (its done record and costs) kept by its
   member and posted to the lead by HTTP (docs/coordination.md §5.3). The lead merges entries

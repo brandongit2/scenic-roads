@@ -54,6 +54,7 @@ pub use broker::{Broker, Brokering};
 pub use coordwire::{Contact, POOL_EPOCH, POOL_MEMBER};
 
 use crate::agent::memguard::Floor;
+use crate::agent::poolstore;
 use anyhow::Result;
 use buildstore::handoff::Handoff;
 use lease::{Lease, Leases, Work};
@@ -500,7 +501,7 @@ pub struct Shared {
     pub pause_at: u64,
     /// What happened, the last week's (`history`): the build page's activity.
     pub history: history::History,
-    /// The history's rewrites (`history::History::rewrites`) when the scheduler's discounts were
+    /// The history's days let go (`history::History::let_go`) when the scheduler's discounts were
     /// last made from it whole (`note`).
     lefts_at: u64,
     /// The jobs' spans, logs and records by job id (jobspans: the lead's alone).
@@ -738,9 +739,9 @@ impl Shared {
         if let Some((w, step, done)) = good {
             self.job_done(&w, &step, &done, at);
         }
-        // (A rewrite of the history's file drops its events older than the week: the stops among
-        // them leave with them, read again as the discounts below are.)
-        let rewritten = self.history.rewrites() != self.lefts_at;
+        // (A day let go of by the history's memory drops its events older than the week: the stops
+        // among them leave with them, read again as the discounts below are.)
+        let rewritten = self.history.let_go() != self.lefts_at;
         match cleared.filter(|_| ended && !rewritten) {
             Some((step, targets)) => self.sched.clear_stopped(&step, &targets),
             None if ended || rewritten => {
@@ -750,7 +751,7 @@ impl Shared {
             None => {}
         }
         if rewritten {
-            self.lefts_at = self.history.rewrites();
+            self.lefts_at = self.history.let_go();
             let by = self.history.left_ratios();
             self.sched.set_lefts(by);
         } else if let Some((step, r)) = ratios {
@@ -2274,7 +2275,11 @@ impl Coordinator {
         let pause_at = pause_at.min(unix_now() + AHEAD_S);
         // (The lead's history on its disk; a member's broker's in its memory alone, its agent
         // noting its tasks to the lead: crate::coord::notes.)
-        let mut history = history::History::load(the_plan, lead.then(|| dir.join("history.jsonl")).as_deref());
+        // (The lead's file of before the days folded into them first: crate::agent::nasimport.)
+        if lead {
+            crate::agent::nasimport::fold_history_file(dir);
+        }
+        let mut history = history::History::load(the_plan, lead.then(|| dir.join(poolstore::HISTORY)).as_deref());
         // (No lease number its history names given again: a job's id, docs/pool.md §7.5, whatever
         // the clock or the files lost.)
         if let Some(n) = history.highest_lease() {
@@ -4761,7 +4766,7 @@ fn history_answer(shared: &Mutex<Shared>, since: u64, max: usize, data: bool) ->
     let (seq, epoch, events, path) = {
         let s = shared.lock().unwrap();
         let events = if data { Vec::new() } else { s.history.since(since, max) };
-        (s.history.seq(), history_epoch(&s), events, s.history.path().map(Path::to_path_buf))
+        (s.history.seq(), history_epoch(&s), events, s.history.dir().map(Path::to_path_buf))
     };
     // (The file read off the lock.)
     let events = match path.filter(|_| data) {
@@ -4972,7 +4977,7 @@ fn seed_backoff(s: &mut Shared, me: &str) {
     let merges: HashMap<u64, Vec<MergedJob>> = events
         .iter()
         .find(|e| e.kind == "refused")
-        .zip(s.history.path())
+        .zip(s.history.dir())
         .map(|(first, p)| {
             history::since_in_file(p, first.seq, usize::MAX)
                 .into_iter()
@@ -6747,7 +6752,7 @@ mod http {
             let (store, all, dir, live, file) = {
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 let live = s.sched.leases.live(std::time::Instant::now()).map(Lease::job).collect();
-                let file = s.history.path().map(std::path::Path::to_path_buf);
+                let file = s.history.dir().map(std::path::Path::to_path_buf);
                 (s.jobspans.clone()?, s.history.all(), s.dir.clone(), live, file)
             };
             // (A lease's whole grant from the file: memory keeps its `sized_s` alone.)
@@ -10400,7 +10405,7 @@ mod tests {
         let granted = |c: &Coordinator| {
             let history = c.history();
             let lease = history.iter().rev().find(|e| e.kind == "lease").unwrap();
-            let file = c.shared.lock().unwrap().history.path().map(Path::to_path_buf).unwrap();
+            let file = c.shared.lock().unwrap().history.dir().map(Path::to_path_buf).unwrap();
             history::data_in_file(&file, lease.seq).unwrap()
         };
         let a = Ask { want: 1, ..every_ask("m1", "slope-hi", 64_000, 100_000) };
@@ -15990,7 +15995,7 @@ mod tests {
         assert!(w1.ask(&a1).unwrap().is_some());
         let history = c.history();
         let lease = history.iter().rev().find(|e| e.kind == "lease").unwrap();
-        let file = c.shared.lock().unwrap().history.path().map(Path::to_path_buf).unwrap();
+        let file = c.shared.lock().unwrap().history.dir().map(Path::to_path_buf).unwrap();
         let data = history::data_in_file(&file, lease.seq).unwrap();
         assert_eq!((lease.data.as_ref(), lease.sized_s.map(u64::from)), (None, data["sized_s"].as_u64()));
         assert_eq!(data["threads"].as_u64().map(|t| t > 0), Some(true), "{data}");
@@ -17627,7 +17632,8 @@ mod tests {
             ok: Some(true),
             ..crate::coord::history::Event::new("end")
         });
-        let file = d.path().join("coord/history.jsonl");
+        let days = d.path().join("coord").join(crate::agent::poolstore::HISTORY);
+        let file = crate::agent::poolstore::days(&days, crate::agent::poolstore::JSONL).remove(0).1;
         let kept = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
@@ -17868,9 +17874,9 @@ mod tests {
         }
     }
 
-    /// The lead's scheduler of each archived forecast input (SCENIC_GRANTS_INPUTS: a project folder,
-    /// its `state/coord/forecast-inputs` read only; SCENIC_FORECAST_FROM and SCENIC_FORECAST_TO, unix
-    /// s, the span, by default the archive's days kept to now) asked as the live lead is asked: each
+    /// The lead's scheduler of each kept forecast input (SCENIC_GRANTS_INPUTS: a forecast inputs'
+    /// folder, the lead's `coord/forecast-inputs` or a copy, read only; SCENIC_FORECAST_FROM and
+    /// SCENIC_FORECAST_TO, unix s, the span, by default the backtest's to now) asked as the live lead is asked: each
     /// Mac's recorded ask packed in turn against the recorded offers, on one scheduler throughout so
     /// what it keeps between asks is used, again after each change it must see: a granted job ended
     /// with its measure taken, a recorded lease ended (a beat leaving it out), a minute on, the batch
@@ -17889,9 +17895,9 @@ mod tests {
         let from: u64 = std::env::var("SCENIC_FORECAST_FROM")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(to.saturating_sub(crate::agent::fcinputs::KEEP_S));
+            .unwrap_or(to.saturating_sub(crate::agent::fccheck::SPAN_S));
         let (mut n, mut grants) = (0, 0);
-        for i in crate::agent::fcinputs::read(&store::nasfs::NasRoot::from_arg(&root), from, to) {
+        for i in crate::agent::fcinputs::read(std::path::Path::new(&root), from, to) {
             let Ok(r) = i.record() else { continue };
             let Some(st) = r.input.sched.clone() else { continue };
             n += 1;

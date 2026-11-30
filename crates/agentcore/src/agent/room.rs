@@ -330,12 +330,6 @@ pub fn retire(cache: &Path, root: Option<&store::nasfs::NasRoot>) -> BTreeMap<St
 /// a member's starts, a broker's own).
 const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(86400);
 
-/// The coordinator's history file, whichever role wrote it (an older app's member broker, or the
-/// Mac's former lead: since task #1160 a member's broker keeps its history in memory alone). Never
-/// a leftover: a member's agent removes it once its days are packed into the archive and read back
-/// there (histarchive::spawn_former, task #1442), whatever its age.
-pub(crate) const HISTORY_FILE: &str = "coord/history.jsonl";
-
 /// The coordinator's files in its folder (`coord/`) that only the lead's reads, as a first fill of
 /// its store (crate::coord::kept), and that a member's broker neither reads nor writes.
 const LEAD_COORD_FILES: [&str; 10] = [
@@ -1982,21 +1976,28 @@ mod tests {
         assert!(drop_member_leftovers(home) == 0 && home.join("backups/blobs/a").exists());
     }
 
-    /// Task #1442 review: a member's `coord/history.jsonl` (a former lead's, an older app's
-    /// broker's) is never swept, however stale: only its packing into the archive removes it
-    /// (histarchive::spawn_former).
+    /// Task #1600: the pool's store on a member (a former lead's days: agent::poolstore) is never
+    /// swept, however stale: it is the pool's data, not a lead's working file.
     #[test]
-    fn member_history_is_never_swept() {
+    fn a_former_leads_store_is_never_swept() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path();
-        std::fs::create_dir_all(home.join("coord")).unwrap();
-        let f = home.join(HISTORY_FILE);
-        std::fs::write(&f, b"{}\n").unwrap();
         let t = SystemTime::now() - std::time::Duration::from_secs(30 * 86400);
-        std::fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap();
-        assert!(!is_member_leftover(HISTORY_FILE));
+        let coord = super::super::poolstore::coord_dir(home);
+        for dir in
+            [super::super::poolstore::HISTORY, super::super::poolstore::FORECASTS, super::super::poolstore::INPUTS]
+        {
+            let f = coord.join(dir).join("2026-10-01.jsonl");
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, b"{}\n").unwrap();
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap();
+            assert!(!is_member_leftover(&format!("coord/{dir}")));
+        }
         assert!(member_leftovers(home, SystemTime::now()).is_empty() && drop_member_leftovers(home) == 0);
-        assert!(f.exists(), "thirty days stale stays");
+        assert!(
+            coord.join(super::super::poolstore::HISTORY).join("2026-10-01.jsonl").exists(),
+            "thirty days stale stays"
+        );
     }
 
     /// The sweep of what no code reads (task #660): the retired caches always; a copy of a NAS file

@@ -3,19 +3,19 @@
 //! lapse, each task done or failed, the catalogues written and the map tiles planned, the pauses,
 //! the workers first heard from, the devices let help or not, the agents started, the
 //! lead's conditions changing, and each Mac's build caches cleared or freed (a member's: noted
-//! to the lead with its beats, crate::coord::notes). Kept on the lead's disk (`history.jsonl`, a
-//! line an event, the last week's) and in its coordinator's memory (the week's, each event without
-//! its `data`), served from memory by `/api/history` (the events after a number) and summed by the
-//! hour for the page (`rates`).
+//! to the lead with its beats, crate::coord::notes). Kept on the lead's disk, a file a UTC day
+//! (`history/<day>.jsonl`, a line an event, every day kept for good: crate::agent::poolstore), and
+//! in its coordinator's memory (the last week's, each event without its `data`), served from memory
+//! by `/api/history` (the events after a number) and summed by the hour for the page (`rates`).
 
+use crate::agent::poolstore;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-/// The days of history kept (today's and the six before), on the lead's disk (`history.jsonl`) and
-/// in its memory; each finished day is packed into the NAS's archive, a tar a day
-/// (crate::agent::histarchive).
+/// The days of history the coordinator's memory holds (today's and the six before); its files keep
+/// every day (crate::agent::poolstore).
 pub const DAYS: u64 = 7;
 /// How long events are kept (seconds): the one bound of what memory holds. Measured 13 Nov on a
 /// copy of the lead's file (task #1160 review, the M1): a week was 57,800 events, ~55 MB in memory
@@ -23,9 +23,9 @@ pub const DAYS: u64 = 7;
 /// process ~80 MB larger once loaded; ten times that, ~0.55 GB and ~0.75 GB. A reader holding the
 /// last copy (`History::all`: the forecast, the swarm's rates) as an event comes makes another
 /// (0.03 s, 0.3 s at ten times, under the coordinator's lock). The `data` (the catalogues', the
-/// merges', the leases' grants) is read from the file and the archive, by publishing's times
-/// (crate::pubtimes) and a job's page (its lease's grant: `data_in_file`), but what `keep` keeps
-/// in memory (a "planned"'s, a lease's `sized_s`).
+/// merges', the leases' grants) is read from the files, by publishing's times (crate::pubtimes)
+/// and a job's page (its lease's grant: `data_in_file`), but what `keep` keeps in memory (a
+/// "planned"'s, a lease's `sized_s`).
 pub const KEEP_S: u64 = DAYS * 86400;
 
 /// One thing that happened.
@@ -256,13 +256,12 @@ impl std::ops::Deref for Events {
 #[derive(Debug)]
 pub struct History {
     the_plan: &'static dyn crate::agent::seam::Plan,
-    path: Option<PathBuf>,
+    /// The days' folder (`poolstore::HISTORY`; None: memory alone).
+    dir: Option<PathBuf>,
     /// Shared with the copies `all` hands out: one is copied only when an event comes while
     /// another holds the last.
     events: std::sync::Arc<VecDeque<Event>>,
     seq: u64,
-    /// Lines in the file: rewritten with what's kept once it holds twice as many.
-    lines: usize,
     /// Each target's last finishing job kept (step, target) → its "end" or "done" event's number.
     built: HashMap<(String, String), u64>,
     waits: std::sync::Arc<Waits>,
@@ -276,11 +275,9 @@ pub struct History {
     /// The last note taken of each member (`Event::noted`, crate::coord::notes): from the file's
     /// lines as it loads, then as notes are taken.
     noted: HashMap<String, super::notes::Noted>,
-    /// No rewrite of the file is tried before this time (unix s): a rewrite that failed is tried
-    /// again `REWRITE_AGAIN_S` later, not at every event (each a read of the whole file).
-    rewrite_at: u64,
-    /// The file's rewrites so far (`rewrites`).
-    rewrites: u64,
+    /// The days memory has let go of so far (`let_go`), and the oldest day it holds.
+    let_go: u64,
+    front_day: Option<u64>,
 }
 
 /// Event `e`'s step and its progress estimates' ratios, what was left in fact over what was said
@@ -290,9 +287,6 @@ pub fn left_ratios_of(e: &Event) -> Option<(&str, Vec<f64>)> {
     let r = e.left.iter().filter(|p| p[0] > 0).map(|&[said, actual]| actual as f64 / said as f64).collect();
     ok.then_some((e.step.as_deref()?, r))
 }
-
-/// How long after a failed rewrite of the file the next is tried (s).
-pub const REWRITE_AGAIN_S: u64 = 600;
 
 /// What of event `e`'s `data` memory keeps (`add`, `load`): a "planned"'s whole (the map tiles'
 /// keys a restarted lead reads back from its coordinator's memory:
@@ -312,8 +306,7 @@ fn keep(e: &mut Event) {
     }
 }
 
-/// An event's number and time, read from its line without the rest (`since_in_file`'s search, the
-/// rewrite's filter).
+/// An event's number and time, read from its line without the rest (`since_in_file`'s filter).
 #[derive(Deserialize)]
 struct SeqT {
     #[serde(default)]
@@ -505,7 +498,7 @@ impl KeepWaits {
     }
 }
 
-/// The kept waits' file, beside the history's (`History::path`).
+/// The kept waits' file, beside the history's days' folder (`History::dir`).
 pub const WAITS_FILE: &str = "history-waits.json";
 
 /// The waits are kept this often at most (s): each forecast brings new ones (a minute apart), and a
@@ -618,45 +611,56 @@ fn now_s() -> u64 {
 }
 
 impl History {
-    /// What's kept at `path` (None: in memory alone), the last week's.
-    pub fn load(the_plan: &'static dyn crate::agent::seam::Plan, path: Option<&Path>) -> History {
+    /// What's kept in the days' folder `dir` (None: in memory alone), the last week's; its numbers
+    /// going on from the highest its days' files name.
+    pub fn load(the_plan: &'static dyn crate::agent::seam::Plan, dir: Option<&Path>) -> History {
         let mut h = History {
             the_plan,
-            path: path.map(Path::to_path_buf),
+            dir: dir.map(Path::to_path_buf),
             events: Default::default(),
             seq: 0,
-            lines: 0,
             built: HashMap::new(),
             waits: Default::default(),
             set_at: 0,
             waits_kept: 0,
             waits_keeping: false,
             noted: HashMap::new(),
-            rewrite_at: 0,
-            rewrites: 0,
+            let_go: 0,
+            front_day: None,
         };
-        let Some(f) = path.and_then(|p| std::fs::File::open(p).ok()) else { return h };
+        let Some(dir) = dir else { return h };
         let from = now_s().saturating_sub(KEEP_S);
+        let files = poolstore::days(dir, poolstore::JSONL);
+        // (The week's days read whole; with none of them, the last day kept, for its numbers.)
+        let first = crate::pool::journal::day(from).unwrap_or_default();
+        let mut read: Vec<&PathBuf> = files.iter().filter(|(d, _)| *d >= first).map(|(_, p)| p).collect();
+        if read.is_empty() {
+            read.extend(files.last().map(|(_, p)| p));
+        }
         let events = std::sync::Arc::make_mut(&mut h.events);
-        // (Read a line at a time: a week's file is tens of MB, held in memory as its events alone.)
-        for l in std::io::BufReader::new(f).split(b'\n') {
-            let Ok(l) = l else { break };
-            h.lines += 1;
-            // (A line cut short by a crash is passed over.)
-            let Ok(mut e) = serde_json::from_slice::<Event>(&l) else { continue };
-            h.seq = h.seq.max(e.seq);
-            if let Some(f) = &e.noted {
-                super::notes::taken(&mut h.noted, f);
-            }
-            if e.t >= from {
-                keep(&mut e);
-                events.push_back(e);
+        for p in read {
+            let Ok(f) = std::fs::File::open(p) else { continue };
+            // (Read a line at a time: a week's files are tens of MB, held in memory as their events
+            // alone.)
+            for l in std::io::BufReader::new(f).split(b'\n') {
+                let Ok(l) = l else { break };
+                // (A line cut short by a crash is passed over.)
+                let Ok(mut e) = serde_json::from_slice::<Event>(&l) else { continue };
+                h.seq = h.seq.max(e.seq);
+                if let Some(f) = &e.noted {
+                    super::notes::taken(&mut h.noted, f);
+                }
+                if e.t >= from {
+                    keep(&mut e);
+                    events.push_back(e);
+                }
             }
         }
-        // (Appended in their numbers' order; sorted by them whatever the file holds, as `since`
-        // searches them.)
+        // (Each day's appended in their numbers' order; sorted by them whatever the files hold, as
+        // `since` searches them.)
         events.make_contiguous().sort_by_key(|e| e.seq);
         mend_runs(events.make_contiguous());
+        h.front_day = h.events.front().map(|e| e.t / 86_400);
         let ends: Vec<Event> = h.events.iter().filter(|e| finished(e)).cloned().collect();
         for e in &ends {
             h.note_built(e);
@@ -664,9 +668,11 @@ impl History {
         h.set_at = h.seq;
         // (The waits as last kept, when there are: what the targets still to come waited on that
         // had finished goes on being named across the restart. None kept, kept over a day ago, or
-        // of numbers past the file's (a file lost): none, and the finishes before now are passed
+        // of numbers past the files' (a file lost): none, and the finishes before now are passed
         // over.)
-        let kept = path
+        let kept = h
+            .dir
+            .as_deref()
             .and_then(|p| std::fs::read(p.with_file_name(WAITS_FILE)).ok())
             .and_then(|b| serde_json::from_slice::<KeptWaits>(&b).ok())
             .filter(|k| now_s().saturating_sub(k.made_t) < WAITS_KEPT_FOR_S && k.set_at <= h.seq);
@@ -701,7 +707,7 @@ impl History {
         self.waits = std::sync::Arc::new(w);
         self.set_at = self.seq;
         let now = now_s();
-        let p = self.path.as_ref().filter(|_| !self.waits_keeping && now >= self.waits_kept + WAITS_KEEP_S)?;
+        let p = self.dir.as_ref().filter(|_| !self.waits_keeping && now >= self.waits_kept + WAITS_KEEP_S)?;
         self.waits_keeping = true;
         Some(KeepWaits { path: p.with_file_name(WAITS_FILE), waits: self.waits.clone(), set_at: self.set_at, at: now })
     }
@@ -765,10 +771,10 @@ impl History {
         by
     }
 
-    /// How many times the file has been rewritten, its events older than the week let go: what
-    /// the scheduler's discounts are made again from the history at (crate::coord's `Shared::note`).
-    pub fn rewrites(&self) -> u64 {
-        self.rewrites
+    /// How many days memory has let go of, its oldest day's events older than the week: what the
+    /// scheduler's discounts are made again from the history at (crate::coord's `Shared::note`).
+    pub fn let_go(&self) -> u64 {
+        self.let_go
     }
 
     /// What a running job's pace is held to (crate::agent::flags' slow): the runs kept that ended
@@ -804,17 +810,14 @@ impl History {
         if finished(&e) {
             self.note_built(&e);
         }
-        if let Some(p) = &self.path {
-            let line = serde_json::to_string(&e).unwrap_or_default();
-            let r = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
-            if let Err(err) = r {
+        // (Into its day's file, by its time: a line appended in one write.)
+        if let Some(dir) = &self.dir {
+            let mut line = serde_json::to_vec(&e).unwrap_or_default();
+            line.push(b'\n');
+            let day = crate::pool::journal::day(e.t).unwrap_or_default();
+            if let Err(err) = poolstore::append(&poolstore::day_path(dir, &day, poolstore::JSONL), &line, false) {
                 eprintln!("coordinator: keeping the history: {err}");
             }
-            self.lines += 1;
         }
         if let Some(f) = &e.noted {
             super::notes::taken(&mut self.noted, f);
@@ -827,14 +830,15 @@ impl History {
         while events.front().is_some_and(|e| e.t < from) {
             events.pop_front();
         }
-        if self.lines > 2 * self.events.len() + 1000 && now >= self.rewrite_at {
-            let first = self.events.front().map_or(0, |e| e.seq);
-            self.built.retain(|_, &mut s| s >= first);
-            if self.rewrite(from) {
-                self.rewrites += 1;
-            } else {
-                self.rewrite_at = now + REWRITE_AGAIN_S;
+        // (A day let go: the jobs out of the week no longer the targets' last.)
+        let front = self.events.front().map(|e| e.t / 86_400);
+        if front.is_some() && front > self.front_day {
+            if self.front_day.is_some() {
+                self.let_go += 1;
+                let first = self.events.front().map_or(0, |e| e.seq);
+                self.built.retain(|_, &mut s| s >= first);
             }
+            self.front_day = front;
         }
         self.seq
     }
@@ -865,94 +869,66 @@ impl History {
         out
     }
 
-    /// The file rewritten with its lines of events from `from` (unix s) on, their `data` with them
-    /// (whole: a crash leaves the old one); false when it couldn't be. Under the coordinator's lock:
-    /// measured 13 Nov (task #1160 review, the M1, the test build) 0.1 s for the lead's 39 MB of
-    /// two weeks, 0.7 s for ten times that (each line's time read alone, `SeqT`), well within a
-    /// request's 15 s (coordwire's client) and a beat's 10 s (crate::agent::beat::EVERY).
-    fn rewrite(&mut self, from: u64) -> bool {
-        let Some(p) = &self.path else { return true };
-        let kept = std::fs::File::open(p).map(|f| {
-            let mut out: Vec<u8> = Vec::new();
-            let mut n = 0;
-            for l in std::io::BufReader::new(f).split(b'\n').map_while(Result::ok) {
-                if serde_json::from_slice::<SeqT>(&l).is_ok_and(|e| e.t >= from) {
-                    out.extend_from_slice(&l);
-                    out.push(b'\n');
-                    n += 1;
-                }
-            }
-            (out, n)
-        });
-        match kept.map_err(anyhow::Error::from).and_then(|(text, n)| Ok((store::whole::write(p, &text)?, n))) {
-            Ok(((), n)) => {
-                self.lines = n;
-                true
-            }
-            Err(e) => {
-                eprintln!("coordinator: rewriting the history (tried again in {REWRITE_AGAIN_S} s): {e:#}");
-                false
-            }
-        }
-    }
-
     /// The events after number `seq`, oldest first, at most `max` (the earliest of them).
     pub fn since(&self, seq: u64, max: usize) -> Vec<Event> {
         let at = self.events.partition_point(|e| e.seq <= seq);
         self.events.range(at..).take(max).cloned().collect()
     }
 
-    /// The file it keeps (None: in memory alone).
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    /// The days' folder it keeps (None: in memory alone).
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
     }
 }
 
-/// `History::since` with each event's `data`, read from its file `p` (`History::path`): the
-/// week's events after number `seq`, at most `max`. For publishing's times on another Mac
-/// (`/api/history` asked with `data`, crate::pubtimes), never the page's.
-pub fn since_in_file(p: &Path, seq: u64, max: usize) -> Vec<Event> {
-    use std::io::{Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(p) else { return Vec::new() };
-    let from = now_s().saturating_sub(KEEP_S);
-    // (Its lines are in their numbers' order, as `add` appends them: where the first after `seq`
-    // can be is found by halving the file, a line's number read at each try, so each page of
-    // publishing's times reads its own lines, not the file up to them.)
-    let len = f.metadata().map_or(0, |m| m.len());
-    let first_seq_from = |f: &mut std::fs::File, at: u64| -> Option<u64> {
-        f.seek(SeekFrom::Start(at)).ok()?;
-        let mut lines = std::io::BufReader::new(f).split(b'\n').map_while(Result::ok);
-        if at > 0 {
-            lines.next();
-        }
-        lines.find_map(|l| serde_json::from_slice::<SeqT>(&l).ok()).map(|e| e.seq)
-    };
-    let (mut lo, mut hi) = (0, len);
-    while hi - lo > 1 << 16 {
-        let mid = lo + (hi - lo) / 2;
-        match first_seq_from(&mut f, mid) {
-            Some(s) if s <= seq => lo = mid,
-            _ => hi = mid,
+/// The lines of the days' files in `dir` from `from`'s day to `to`'s (unix s) whose number and time
+/// `keep` takes, each with its number; a line that doesn't read (cut short by a crash) passed over.
+fn lines_of(dir: &Path, from: u64, to: u64, keep: impl Fn(&SeqT) -> bool) -> Vec<(u64, Vec<u8>)> {
+    let mut out = Vec::new();
+    for day in poolstore::days_between(from, to) {
+        let Ok(f) = std::fs::File::open(poolstore::day_path(dir, &day, poolstore::JSONL)) else { continue };
+        for l in std::io::BufReader::new(f).split(b'\n').map_while(Result::ok) {
+            if let Ok(h) = serde_json::from_slice::<SeqT>(&l) {
+                if keep(&h) {
+                    out.push((h.seq, l));
+                }
+            }
         }
     }
-    if f.seek(SeekFrom::Start(lo)).is_err() {
-        return Vec::new();
-    }
-    let mut lines = std::io::BufReader::new(f).split(b'\n').map_while(Result::ok);
-    if lo > 0 {
-        lines.next();
-    }
-    lines
-        .filter(|l| serde_json::from_slice::<SeqT>(l).is_ok_and(|e| e.seq > seq && e.t >= from))
-        .filter_map(|l| serde_json::from_slice::<Event>(&l).ok())
-        .take(max)
+    out
+}
+
+/// `History::since` with each event's `data`, read from its days' files in `dir`
+/// (`History::dir`): the week's events after number `seq`, at most `max`, by number. For
+/// publishing's times on another Mac (`/api/history` asked with `data`, crate::pubtimes), never the
+/// page's.
+pub fn since_in_file(dir: &Path, seq: u64, max: usize) -> Vec<Event> {
+    let now = now_s();
+    let from = now.saturating_sub(KEEP_S);
+    // (A day's lines read alone, their number and time; only those of the page parsed whole.)
+    let mut lines = lines_of(dir, from, now + 86_400, |h| h.seq > seq && h.t >= from);
+    lines.sort_by_key(|l| l.0);
+    lines.dedup_by_key(|l| l.0);
+    lines.into_iter().take(max).filter_map(|(_, l)| serde_json::from_slice::<Event>(&l).ok()).collect()
+}
+
+/// Event `seq`'s whole `data`, read from its days' files in `dir` (`History::dir`): what memory
+/// leaves out (`keep`), a lease's grant for its job's page among it. None: no such event kept, or
+/// none.
+pub fn data_in_file(dir: &Path, seq: u64) -> Option<serde_json::Value> {
+    let now = now_s();
+    let (_, l) = lines_of(dir, now.saturating_sub(KEEP_S), now + 86_400, |h| h.seq == seq).into_iter().next()?;
+    serde_json::from_slice::<Event>(&l).ok()?.data
+}
+
+/// Every event of the days' files in `dir` (the lead's, `poolstore::HISTORY`) from `from` until
+/// `to` (unix s), whatever its age, `data` and all, in the files' order: the span's readers'
+/// (crate::pubtimes, crate::agent::fccheck).
+pub fn read_span(dir: &Path, from: u64, to: u64) -> Vec<Event> {
+    lines_of(dir, from, to, |h| (from..to).contains(&h.t))
+        .into_iter()
+        .filter_map(|(_, l)| serde_json::from_slice::<Event>(&l).ok())
         .collect()
-}
-
-/// Event `seq`'s whole `data`, read from its file `p` (`History::path`): what memory leaves out
-/// (`keep`), a lease's grant for its job's page among it. None: no such event kept, or none.
-pub fn data_in_file(p: &Path, seq: u64) -> Option<serde_json::Value> {
-    since_in_file(p, seq.saturating_sub(1), 1).into_iter().find(|e| e.seq == seq)?.data
 }
 
 impl History {
@@ -1179,13 +1155,13 @@ mod tests {
     #[test]
     fn events_are_kept_numbered_and_read_back() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         assert_eq!(h.add(Event::new("agent")), 1);
         assert_eq!(h.add(Event { step: Some("unit".into()), ..Event::new("start") }), 2);
         // A line cut short (a crash) is passed over; numbers go on.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
-        f.write_all(b"{\"seq\":3,\"t\":").unwrap();
+        let today = poolstore::day_path(&p, &crate::pool::journal::day(now_s()).unwrap(), poolstore::JSONL);
+        poolstore::append(&today, b"{\"seq\":3,\"t\":", false).unwrap();
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         assert_eq!(h.seq(), 2);
         assert_eq!(h.since(1, 10).iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["start"]);
@@ -1273,7 +1249,7 @@ mod tests {
     #[test]
     fn a_start_names_what_it_waited_on() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let k = |s: &str, t: &str| (s.to_string(), t.to_string());
         let done = |h: &mut History, step: &str, targets: &[&str]| {
@@ -1396,7 +1372,7 @@ mod tests {
     #[test]
     fn a_job_finished_before_a_restart_is_named_after_it() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let k = |s: &str, t: &str| (s.to_string(), t.to_string());
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         set(
@@ -1438,7 +1414,7 @@ mod tests {
     #[test]
     fn kept_waits_too_old_or_past_the_history_are_not_read_back() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let k = |s: &str, t: &str| (s.to_string(), t.to_string());
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let graph = Graph {
@@ -1470,7 +1446,7 @@ mod tests {
     #[test]
     fn one_keeping_of_the_waits_at_a_time() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let w = || Waits::default();
         let first = h.set_waits(w()).expect("due at the first");
@@ -1486,7 +1462,7 @@ mod tests {
     #[test]
     fn a_finish_from_before_the_graph_is_not_named() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let k = |s: &str, t: &str| (s.to_string(), t.to_string());
         let ev_of = |kind: &str, step: &str, t: &str| Event {
             step: Some(step.into()),
@@ -1526,21 +1502,20 @@ mod tests {
         assert_eq!((h.since(0, usize::MAX).len(), h.seq()), (60_000, 60_000));
     }
 
-    /// Task #1160: memory holds the week's events each without its `data`; the file keeps their
-    /// `data` (`since_in_file`), and its rewrite (once its lines pass a thousand more than twice
-    /// the events kept) keeps the week's lines as written, the older dropped; loaded again, the
-    /// same events and numbers.
+    /// Task #1160, #1600: memory holds the week's events each without its `data`; the days' files
+    /// keep their `data` (`since_in_file`) and every day for good, in the one form whatever its
+    /// age (`read_span` reads a span of them); loaded again, the same events and numbers.
     #[test]
-    fn the_week_is_held_in_memory_without_data_and_in_the_file_with_it() {
+    fn the_week_is_held_in_memory_without_data_and_every_day_in_the_files_with_it() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let now = now_s();
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let with = |t: u64, i: u64| Event { t, data: Some(serde_json::json!({ "i": i })), ..Event::new("merged") };
-        // (Over a week old: let go of at once, and from the file at its rewrite, which the
-        // thousand-and-first line of them brings, none kept.)
-        for i in 0..1100 {
-            h.add_at(with(now - KEEP_S - 10, i), now);
+        // (Over a week old: let go of by memory at once, kept in its day's file.)
+        let old = now - KEEP_S - 10 * 86_400;
+        for i in 0..100 {
+            h.add_at(with(old, i), now);
         }
         let new: Vec<u64> = (0..3).map(|i| h.add_at(with(now - 5, 100 + i), now)).collect();
         for _ in 0..100 {
@@ -1550,8 +1525,10 @@ mod tests {
         assert_eq!(kept.len(), 103);
         assert_eq!(kept[..3].iter().map(|e| e.seq).collect::<Vec<_>>(), new);
         assert!(kept.iter().all(|e| e.data.is_none()), "no data in memory");
-        let lines = std::fs::read_to_string(&p).unwrap();
-        assert!(!lines.contains(r#"{"i":0}"#) && lines.lines().count() < 1100 + 103, "the old lines dropped");
+        assert_eq!(poolstore::days(&p, poolstore::JSONL).len(), 2, "a file a day: the old one's and today's");
+        let span = read_span(&p, old, old + 1);
+        assert_eq!(span.len(), 100, "the old day kept whole");
+        assert_eq!(span[7].data.as_ref().unwrap()["i"], 7);
         let filed = since_in_file(&p, 0, 3);
         assert_eq!(
             filed.iter().map(|e| e.data.as_ref().unwrap()["i"].as_u64().unwrap()).collect::<Vec<_>>(),
@@ -1563,33 +1540,37 @@ mod tests {
         assert_eq!(again.since(new[0], 1)[0].seq, new[1], "after a number, by its search");
     }
 
-    /// Task #1160 review: a rewrite of the file that fails (here its folder takes no new file) is
-    /// tried again `REWRITE_AGAIN_S` later, not at each event after it: each try reads the whole
-    /// file under the coordinator's lock (0.2 s a week today, ~2 s at ten times), and a disk that
-    /// can't take the file had held the lead up that long at every event.
+    /// Task #1600: with no day of the week kept (the lead idle a week and more), its numbers still
+    /// go on from the last day kept: a job's id is never given twice.
     #[test]
-    fn a_failed_rewrite_is_tried_again_later_not_at_each_event() {
-        use std::os::unix::fs::PermissionsExt;
+    fn numbers_go_on_from_the_last_day_kept_past_the_week() {
         let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("coord");
-        std::fs::create_dir(&dir).unwrap();
-        let p = dir.join("history.jsonl");
+        let p = d.path().join("history");
         let now = now_s();
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
-        let old = || Event { t: now - KEEP_S - 10, ..Event::new("pause") };
-        h.add_at(old(), now);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        // (Its lines past a thousand more than twice the events kept, none: the rewrite tried.)
-        for _ in 0..1099 {
-            h.add_at(old(), now);
+        for _ in 0..5 {
+            h.add_at(Event { t: now - KEEP_S - 3 * 86_400, ..Event::new("pause") }, now);
         }
-        assert_eq!(h.rewrite_at, now + REWRITE_AGAIN_S, "failed: tried again later");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let lines = || std::fs::read_to_string(&p).unwrap().lines().count();
-        h.add_at(Event::new("pause"), now + 1);
-        assert_eq!(lines(), 1101, "not at the next event");
-        h.add_at(Event::new("pause"), now + REWRITE_AGAIN_S);
-        assert_eq!(lines(), 2, "once its time came");
+        let again = History::load(crate::agent::seam::for_tests(), Some(&p));
+        assert_eq!((again.seq(), again.since(0, 10).len()), (5, 0));
+    }
+
+    /// Task #1600: memory letting go of a day is counted (what the scheduler's discounts are made
+    /// again at), once a day, not at each event.
+    #[test]
+    fn a_day_let_go_is_counted_once() {
+        let mut h = History::load(crate::agent::seam::for_tests(), None);
+        let day = 86_400;
+        let t0 = now_s() / day * day;
+        for k in 0..3 {
+            h.add_at(Event { t: t0 + k * day + 10, ..Event::new("pause") }, t0 + k * day + 10);
+        }
+        assert_eq!(h.let_go(), 0);
+        h.add_at(Event { t: t0 + KEEP_S + 20, ..Event::new("pause") }, t0 + KEEP_S + 20);
+        h.add_at(Event { t: t0 + KEEP_S + 30, ..Event::new("pause") }, t0 + KEEP_S + 30);
+        assert_eq!(h.let_go(), 1, "the first day gone");
+        h.add_at(Event { t: t0 + KEEP_S + day + 20, ..Event::new("pause") }, t0 + KEEP_S + day + 20);
+        assert_eq!(h.let_go(), 2, "the next");
     }
 
     /// Task #1160 review: a "planned"'s `data` is kept in memory, loaded again too: a restarted
@@ -1598,7 +1579,7 @@ mod tests {
     #[test]
     fn a_planned_event_keeps_its_data_in_memory() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let mut planned =
             crate::pubtimes::planned_event(&[("6/1/1".into(), "aaaaaaaaaaaaaaaa".into())], Default::default());
@@ -1615,7 +1596,7 @@ mod tests {
     #[test]
     fn a_lease_keeps_its_sizing_in_memory_and_its_grant_in_the_file() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let data = serde_json::json!({ "threads": 4, "mem_mb": 2000, "sized_s": 600, "why": "the only Mac" });
         let seq = h.add(Event { t: now_s(), data: Some(data.clone()), ..Event::new("lease") });
@@ -1629,24 +1610,29 @@ mod tests {
         assert_eq!(held(&mut again), (Some(600), None), "loaded again");
     }
 
-    /// Task #1160 review: `since_in_file` finds where its page begins by halving the file (each
-    /// page of publishing's times had read the file from its start): the same events as reading it
-    /// all, after any number, past a line cut short and over a file of many search steps.
+    /// `since_in_file` reads its page from the week's days' files, by number whatever the files'
+    /// order (a day's lines appended after others, as the import's are: crate::agent::nasimport):
+    /// the same events as reading them all, after any number, past a line cut short, one line twice
+    /// once.
     #[test]
-    fn since_in_file_finds_its_page_by_halving() {
+    fn since_in_file_reads_its_page_across_the_days() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let now = now_s();
-        let mut text = String::new();
-        for seq in 1..=4000u64 {
-            let e = Event { seq, t: now - 10, note: "x".repeat(100), ..Event::new("pause") };
-            text += &(serde_json::to_string(&e).unwrap() + "\n");
+        for seq in (1..=4000u64).rev() {
+            let t = now - 3 * 86_400 + seq * 60;
+            let e = Event { seq, t, note: "x".repeat(100), ..Event::new("pause") };
+            let day = crate::pool::journal::day(t).unwrap();
+            let mut line = serde_json::to_vec(&e).unwrap();
+            line.push(b'\n');
             if seq == 2500 {
-                text += "{\"seq\":2500,\"t\n";
+                line.extend(b"{\"seq\":2500,\"t\n");
+                line.extend(serde_json::to_vec(&e).unwrap());
+                line.push(b'\n');
             }
+            poolstore::append(&poolstore::day_path(&p, &day, poolstore::JSONL), &line, false).unwrap();
         }
-        std::fs::write(&p, &text).unwrap();
-        assert!(text.len() > 8 << 16, "several halvings");
+        assert!(poolstore::days(&p, poolstore::JSONL).len() >= 3, "over several days");
         for since in [0, 1, 999, 2499, 2500, 2501, 3999, 4000, 5000] {
             let got: Vec<u64> = since_in_file(&p, since, 300).iter().map(|e| e.seq).collect();
             let want: Vec<u64> = (since + 1..=4000).take(300).collect();

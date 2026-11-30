@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn notes_are_taken_once_in_order() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("history.jsonl");
+        let p = d.path().join("history");
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         let mut q2 = Queue::default();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();

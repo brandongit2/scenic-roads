@@ -1,57 +1,52 @@
-//! The forecasts' archive (docs/pool.md §7.9, task #621): every forecast the lead makes, kept for
-//! the accuracy work (`scenic forecast-check`, crate::agent::fccheck): its schedule (each target
+//! The forecasts (docs/pool.md §7.9, task #621): every forecast the lead makes, kept for the
+//! accuracy work (`scenic forecast-check`, crate::agent::fccheck): its schedule (each target
 //! placed, by lane, from and until when) and what shaped it (each step's time a target, the lanes and
 //! their speeds, each Mac's slots, room and conditions, the NAS budget, the
 //! forecast's code version and the app).
 //!
-//! - One file a day, `state/coord/forecasts/<day>.jsonl.zst`: a forecast an `Entry` a line, the
-//!   lines appended in batches, each batch a zstd frame of its own (the frames read back as one
-//!   stream). Handed over by the lead's pool step alone, written on a thread of its own
-//!   (`Archiver`): the agent's loop and the pool's lock only hand it the entry (a bounded channel,
-//!   never waiting: full, the entry is dropped); its appends go through `nasread::write`'s deadline.
-//!   A lead that has just handed over may still append its last batch beside the new lead's, and an
-//!   append over SMB isn't atomic: a reader skips a damaged frame and resumes at the next frame's
-//!   magic number (`entries_of`).
+//! - One file a day in the pool's store on the lead's disk (crate::agent::poolstore),
+//!   `<agent>/coord/forecasts/<day>.jsonl.zst`: a forecast an `Entry` a line, the lines appended in
+//!   batches, each batch a zstd frame of its own (the frames read back as one stream). Handed over
+//!   by the lead's pool step alone, written on a thread of its own (`Archiver`): the agent's loop
+//!   and the pool's lock only hand it the entry (a bounded channel, never waiting: full, the entry
+//!   is dropped). A reader skips a damaged frame (one cut short by a crash) and resumes at the next
+//!   frame's magic number (`entries_of`).
 //!   A batch goes once `BATCH` entries wait or the oldest has waited `FLUSH`: a few appends an hour,
 //!   never a file a forecast. A batch not yet written when the agent stops is lost (`FLUSH` at most).
-//!   The same thread archives each forecast's input, handed over with its entry, in frames of
-//!   their own (crate::agent::fcinputs).
+//!   The same thread keeps each forecast's input, handed over with its entry, in frames of their own
+//!   (crate::agent::fcinputs).
 //! - A forecast whose schedule and inputs are those of the last one written (`Entry::key`: its
 //!   times in `GRAIN`-long buckets, so two times either side of a bucket's edge differ: a repeat is
 //!   sometimes written, never a changed forecast skipped; the measured NAS rates and the Macs' passing conditions left out) is not
 //!   written again.
-//! - The daily `gc` job (lead only) packs the days the history's window no longer holds
-//!   (histarchive::cutoff) into one tar a month, `state/coord/forecasts-archive/<YYYY-MM>.tar`
-//!   (members `<day>.jsonl.zst`, merged into it: histarchive::merge_into_tar, with `merge`), then
-//!   removes their files. Kept for good: never removed (23 Oct 2026, ~6,000 targets placed a
-//!   forecast: ~13 KB a forecast compressed, ~4 MB a day at one forecast in 5 minutes, 19 MB at
-//!   one a minute).
+//! - Kept for good, every day in the same form (23 Oct 2026, ~6,000 targets placed a forecast:
+//!   ~13 KB a forecast compressed, ~4 MB a day at one forecast in 5 minutes, 19 MB at one a minute;
+//!   0.15 MB a day in late Nov, the forecasts mostly the same).
 
 use super::forecast::{self, Forecast, MacRoom, Placed, Record};
-use super::{histarchive, nasread};
+use super::poolstore;
 use crate::pool::journal;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-pub const DIR: &str = "state/coord/forecasts";
-pub const ARCHIVE: &str = "state/coord/forecasts-archive";
 /// The record's format (`Entry::v`).
 pub const FORMAT: u32 = 1;
 /// A batch is appended once this many entries wait…
 const BATCH: usize = 30;
 /// …or the oldest has waited this long.
 const FLUSH: Duration = Duration::from_secs(600);
-/// Entries kept while the NAS can't be written (the oldest dropped past it, said).
+/// Entries kept while the disk can't be written (the oldest dropped past it, said).
 const PENDING_MAX: usize = 300;
 /// The times' grain in `Entry::key`: a forecast whose every time falls in the same `GRAIN`-long
 /// bucket as the last one written's is the same forecast.
 pub const GRAIN: u64 = 120;
 /// Entries the channel holds for the thread (a forecast a minute at most: one is plenty; full while
-/// the thread waits on the NAS, the entry is dropped rather than held).
+/// the thread waits on the disk, the entry is dropped rather than held).
 const CHANNEL: usize = 4;
 /// zstd's level for a batch.
 const LEVEL: i32 = 9;
@@ -301,50 +296,38 @@ pub(crate) fn encoder() -> io::Result<zstd::stream::write::Encoder<'static, Vec<
 /// `compress`'s window: 64 MB (a reader's default limit is 128 MB).
 pub(crate) const WINDOW_LOG: u32 = 26;
 
-/// A day's file.
-pub fn day_path(root: &store::nasfs::NasRoot, day: &str) -> store::nasfs::NasPath {
-    root.join(DIR).join(format!("{day}.jsonl.zst"))
+/// A day's file in the forecasts' folder `dir`.
+pub fn day_path(dir: &Path, day: &str) -> PathBuf {
+    poolstore::day_path(dir, day, poolstore::JSONL_ZST)
 }
 
-/// Appends `entries` (one day's) to its day's file: one zstd frame, one write, within `nasread`'s
-/// deadline.
-pub fn append(root: &store::nasfs::NasRoot, day: &str, entries: &[Entry]) -> Result<()> {
+/// Appends `entries` (one day's) to its day's file in `dir`: one zstd frame, one write.
+pub fn append(dir: &Path, day: &str, entries: &[Entry]) -> Result<()> {
     let mut b = Vec::new();
     for e in entries {
         b.extend(serde_json::to_vec(e)?);
         b.push(b'\n');
     }
-    append_frame(day_path(root, day), compress(&b)?)
+    let p = day_path(dir, day);
+    poolstore::append(&p, &compress(&b)?, false).with_context(|| format!("append to {}", p.display()))
 }
 
-/// Frame `z` appended to the file at `p` (its folder made): one write, within `nasread`'s deadline.
-pub(crate) fn append_frame(p: store::nasfs::NasPath, z: Vec<u8>) -> Result<()> {
-    let q = p.clone();
-    nasread::write(&p, move || {
-        use std::io::Write;
-        q.parent().context("a day's folder")?.create_dir_all()?;
-        let mut f = q.open_with(std::fs::OpenOptions::new().create(true).append(true))?;
-        f.write_all(&z).with_context(|| format!("append to {}", q.display()))?;
-        f.close().with_context(|| format!("close {}", q.display()))?;
-        Ok(())
-    })
-}
-
-/// The lead's archiver: a thread that takes each forecast's entry (`send`, never waiting), passes
-/// over those like the last written (`Entry::key`) and appends the rest in batches (`BATCH`,
-/// `FLUSH`).
+/// The lead's forecasts' writer: a thread that takes each forecast's entry (`send`, never waiting),
+/// passes over those like the last written (`Entry::key`) and appends the rest in batches
+/// (`BATCH`, `FLUSH`).
 pub struct Archiver {
     tx: mpsc::SyncSender<(Entry, Option<super::fcinputs::Given>)>,
 }
 
 impl Archiver {
-    /// Its thread started, writing under `root`.
-    pub fn start(root: store::nasfs::NasRoot) -> io::Result<Archiver> {
+    /// Its thread started, writing into the lead's coordinator's folder `coord`
+    /// (`poolstore::FORECASTS` and `poolstore::INPUTS` in it).
+    pub fn start(coord: &Path) -> io::Result<Archiver> {
         let (tx, rx) = mpsc::sync_channel(CHANNEL);
-        let root = root.long_retry();
-        std::thread::Builder::new().name("forecast-archive".into()).spawn(move || {
-            let inputs = super::fcinputs::Batch::new(root.clone());
-            Batcher::new(root).run(rx, inputs)
+        let (dir, inputs) = (coord.join(poolstore::FORECASTS), coord.join(poolstore::INPUTS));
+        std::thread::Builder::new().name("forecasts".into()).spawn(move || {
+            let inputs = super::fcinputs::Batch::new(inputs);
+            Batcher::new(dir).run(rx, inputs)
         })?;
         Ok(Archiver { tx })
     }
@@ -353,22 +336,22 @@ impl Archiver {
     /// waiting: dropped (said) while the thread is behind.
     pub fn send(&self, e: Entry, input: Option<super::fcinputs::Given>) {
         if let Err(mpsc::TrySendError::Full(_)) = self.tx.try_send((e, input)) {
-            eprintln!("agent: the forecasts' archive is behind (the NAS): a forecast not archived");
+            eprintln!("agent: the forecasts' thread is behind (the disk): a forecast not kept");
         }
     }
 }
 
-/// The archiver's thread's state.
+/// The writer's thread's state.
 struct Batcher {
-    root: store::nasfs::NasRoot,
+    dir: PathBuf,
     last: Option<u64>,
     pending: Vec<Entry>,
     since: Option<Instant>,
 }
 
 impl Batcher {
-    fn new(root: store::nasfs::NasRoot) -> Batcher {
-        Batcher { root, last: None, pending: Vec::new(), since: None }
+    fn new(dir: PathBuf) -> Batcher {
+        Batcher { dir, last: None, pending: Vec::new(), since: None }
     }
 
     /// The entries and the inputs (`inputs`, batched apart: crate::agent::fcinputs) taken until
@@ -411,7 +394,7 @@ impl Batcher {
         if self.pending.len() > PENDING_MAX {
             let n = self.pending.len() - PENDING_MAX;
             self.pending.drain(..n);
-            eprintln!("agent: the forecasts' archive dropped {n} forecast(s): the NAS isn't taking them");
+            eprintln!("agent: the forecasts dropped {n} forecast(s): the disk isn't taking them");
         }
     }
 
@@ -425,8 +408,8 @@ impl Batcher {
             if day.is_empty() {
                 continue;
             }
-            if let Err(e) = append(&self.root, &day, &es) {
-                eprintln!("agent: the forecasts' archive, {day}: {e:#} (kept for the next batch)");
+            if let Err(e) = append(&self.dir, &day, &es) {
+                eprintln!("agent: the forecasts, {day}: {e:#} (kept for the next batch)");
                 self.pending.extend(es);
             }
         }
@@ -468,12 +451,23 @@ pub(crate) fn decode(frame: &[u8]) -> io::Result<Vec<u8>> {
 /// A file's zstd frames in order, each handed to `each` as written and decoded: a frame that
 /// doesn't read (cut short by a stopped write, or two Macs' appends crossed over SMB) is skipped,
 /// said, and reading resumes at the next frame's magic number after its start.
-pub(crate) fn frames_of(b: &[u8], what: &str, mut each: impl FnMut(&[u8], Vec<u8>)) {
+pub(crate) fn frames_of(b: &[u8], what: &str, each: impl FnMut(&[u8], Vec<u8>)) {
+    frames_with(b, what, decode, each)
+}
+
+/// `frames_of` with each frame read by `read` (its bytes as written) rather than decoded whole: a
+/// frame `read` fails on is skipped as one that doesn't decode.
+pub(crate) fn frames_with<T>(
+    b: &[u8],
+    what: &str,
+    mut read: impl FnMut(&[u8]) -> io::Result<T>,
+    mut each: impl FnMut(&[u8], T),
+) {
     let mut at = 0;
     while at < b.len() {
         let rest = &b[at..];
         let frame =
-            zstd::zstd_safe::find_frame_compressed_size(rest).ok().and_then(|n| Some((n, decode(&rest[..n]).ok()?)));
+            zstd::zstd_safe::find_frame_compressed_size(rest).ok().and_then(|n| Some((n, read(&rest[..n]).ok()?)));
         match frame {
             Some((n, v)) => {
                 each(&rest[..n], v);
@@ -494,150 +488,20 @@ pub(crate) fn frames_of(b: &[u8], what: &str, mut each: impl FnMut(&[u8], Vec<u8
     }
 }
 
-/// The archived forecasts made from `from` until `to` (unix s): the days' files and the months'
-/// tars, by time made.
-pub fn read(root: &store::nasfs::NasRoot, from: u64, to: u64) -> Vec<Entry> {
+/// The forecasts in the folder `dir` made from `from` until `to` (unix s), by time made, whatever
+/// their age: their days' files. One there twice (an import's frame beside its own:
+/// crate::agent::nasimport) is read once.
+pub fn read(dir: &Path, from: u64, to: u64) -> Vec<Entry> {
     let mut out = Vec::new();
-    let days: Vec<String> = (from / 86_400..=to / 86_400).filter_map(|d| journal::day(d * 86_400)).collect();
-    let mut months: Vec<&str> = days.iter().map(|d| &d[..7]).collect();
-    months.dedup();
-    for m in months {
-        let tar = root.join(ARCHIVE).join(format!("{m}.tar"));
-        if let Ok(members) = tar.read().map_err(anyhow::Error::from).and_then(|t| codecs::tar::list_tar(&t)) {
-            for (name, b) in members {
-                if days.iter().any(|d| name == format!("{d}.jsonl.zst")) {
-                    out.extend(entries_of(&b, &name));
-                }
-            }
-        }
-    }
-    for d in &days {
-        if let Ok(b) = day_path(root, d).read() {
-            out.extend(entries_of(&b, d));
+    for d in poolstore::days_between(from, to) {
+        if let Ok(b) = std::fs::read(day_path(dir, &d)) {
+            out.extend(entries_of(&b, &d));
         }
     }
     out.retain(|e| e.at >= from && e.at < to);
     out.sort_by_key(|e| e.at);
-    // (A day both packed and still there: a run stopped before its removal.)
     out.dedup_by(|a, b| a.at == b.at && a.key() == b.key());
     out
-}
-
-/// What `pack` did: the archive's work (histarchive's, its temporary files swept among it) and the
-/// days' files removed once packed.
-#[derive(Debug, Default)]
-pub struct Report {
-    pub archive: histarchive::Report,
-    pub files_removed: usize,
-}
-
-/// The folder's regular files (name, size), temporary ones left out, sorted; an error for anything
-/// that is not a file (the forecasts' days, and the forecast inputs': agent::fcinputs).
-pub(crate) fn files(dir: &store::nasfs::NasPath) -> io::Result<Vec<(String, u64)>> {
-    let d = dir.clone();
-    nasread::with(dir, move || {
-        let mut v = Vec::new();
-        for e in d.read_dir()? {
-            let md = e.symlink_metadata()?;
-            let name = e.name;
-            if !md.is_file() {
-                return Err(io::Error::other(format!("{name} is not a file")));
-            }
-            if store::whole::is_tmp(std::path::Path::new(&name)) {
-                continue;
-            }
-            v.push((name, md.len()));
-        }
-        v.sort();
-        Ok(v)
-    })
-}
-
-/// Packs the days before the history's window (histarchive::cutoff) into their months' tars and
-/// removes their files (each only if its size is still the one packed). `between` runs before each
-/// month (a safe point).
-pub fn pack(root: &store::nasfs::NasRoot, now: u64, dry_run: bool, between: &dyn Fn()) -> Result<Report> {
-    let mut rep = Report::default();
-    let Some(cut) = histarchive::cutoff(now) else { return Ok(rep) };
-    let dir = root.join(DIR);
-    let listed = match files(&dir) {
-        Ok(l) => l,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(rep),
-        Err(e) => return Err(e).with_context(|| format!("list {}", dir.display())),
-    };
-    rep.archive.listed += 1;
-    let mut months: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
-    for (name, size) in listed {
-        let Some(day) = name.strip_suffix(".jsonl.zst") else { continue };
-        if journal::is_day(day) && *day < *cut.as_str() {
-            months.entry(day[..7].to_string()).or_default().push((name, size));
-        }
-    }
-    let arch = root.join(ARCHIVE);
-    if !dry_run && !months.is_empty() {
-        histarchive::sweep_tmp(&arch, &mut rep.archive);
-    }
-    for (month, files) in months {
-        between();
-        if let Err(e) = pack_month(&dir, &arch, &month, &files, dry_run, &mut rep) {
-            rep.archive.warnings.push(format!("forecasts of {month} not archived: {e:#}"));
-        }
-    }
-    Ok(rep)
-}
-
-fn pack_month(
-    dir: &store::nasfs::NasPath,
-    arch: &store::nasfs::NasPath,
-    month: &str,
-    files: &[(String, u64)],
-    dry_run: bool,
-    rep: &mut Report,
-) -> Result<()> {
-    let mut members = Vec::new();
-    for (name, size) in files {
-        let b = nasread::read(&dir.join(name)).with_context(|| format!("read {name}"))?;
-        rep.archive.stats += 1;
-        anyhow::ensure!(b.len() as u64 == *size, "{name} read {} of {size} bytes", b.len());
-        members.push((name.clone(), b));
-    }
-    if dry_run {
-        return Ok(());
-    }
-    histarchive::merge_into_tar(&arch.join(format!("{month}.tar")), members, merge)?;
-    for (name, size) in files {
-        let p = dir.join(name);
-        let q = p.clone();
-        let now = nasread::with(&p, move || q.metadata().map(|m| m.len()))?;
-        rep.archive.stats += 1;
-        if now != *size {
-            rep.archive.warnings.push(format!("{name} grew while it was packed (kept, packed again next run)"));
-            continue;
-        }
-        p.remove_file().with_context(|| format!("remove {name}"))?;
-        rep.files_removed += 1;
-        rep.archive.days_archived += 1;
-    }
-    Ok(())
-}
-
-/// The month's tar's members with its days' files merged in, by name: a file that begins with the
-/// member's bytes (the same file, packed by a stopped run, maybe appended to since) takes its place;
-/// one the member ends with was merged by a run stopped before the removals; any other (a file begun
-/// again after its day was packed: a late write) is appended to it.
-fn merge(old: &[(String, Vec<u8>)], folder: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
-    let mut m: std::collections::BTreeMap<String, Vec<u8>> = old.iter().cloned().collect();
-    for (name, b) in folder {
-        match m.get_mut(&name) {
-            Some(have) if b.starts_with(have) => *have = b,
-            Some(have) if have.ends_with(&b) => {}
-            Some(have) => have.extend_from_slice(&b),
-            None => {
-                m.insert(name, b);
-            }
-        }
-    }
-    m.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -670,45 +534,43 @@ mod tests {
     fn batches_append_as_frames_and_read_back_as_one_stream() {
         let r = tempfile::tempdir().unwrap();
         let day = journal::day(NOW).unwrap();
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &day, &[entry(NOW, 600), entry(NOW + 60, 900)])
-            .unwrap();
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &day, &[entry(NOW + 120, 1200)]).unwrap();
-        let got = read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW - 10, NOW + 3600);
+        append(r.path(), &day, &[entry(NOW, 600), entry(NOW + 60, 900)]).unwrap();
+        append(r.path(), &day, &[entry(NOW + 120, 1200)]).unwrap();
+        let got = read(r.path(), NOW - 10, NOW + 3600);
         assert_eq!(got.iter().map(|e| e.at).collect::<Vec<_>>(), [NOW, NOW + 60, NOW + 120]);
         assert_eq!(got[2], entry(NOW + 120, 1200));
         // A frame cut short: the frames before it read.
-        let p = day_path(&store::nasfs::NasRoot::local_for_test(r.path()), &day);
-        let b = p.read().unwrap();
-        p.write(&b[..b.len() - 5]).unwrap();
-        assert_eq!(read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW - 10, NOW + 3600).len(), 2);
+        let p = day_path(r.path(), &day);
+        let b = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &b[..b.len() - 5]).unwrap();
+        assert_eq!(read(r.path(), NOW - 10, NOW + 3600).len(), 2);
     }
 
     #[test]
     fn a_damaged_frame_is_skipped_and_the_frames_after_it_read() {
         let r = tempfile::tempdir().unwrap();
         let day = journal::day(NOW).unwrap();
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &day, &[entry(NOW, 600)]).unwrap();
-        let p = day_path(&store::nasfs::NasRoot::local_for_test(r.path()), &day);
-        let one = p.read().unwrap().len();
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &day, &[entry(NOW + 60, 900)]).unwrap();
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &day, &[entry(NOW + 120, 1200)]).unwrap();
-        let mut b = p.read().unwrap();
-        // The second frame's middle overwritten (two appends crossed): the first and third read.
+        append(r.path(), &day, &[entry(NOW, 600)]).unwrap();
+        let p = day_path(r.path(), &day);
+        let one = std::fs::read(&p).unwrap().len();
+        append(r.path(), &day, &[entry(NOW + 60, 900)]).unwrap();
+        append(r.path(), &day, &[entry(NOW + 120, 1200)]).unwrap();
+        let mut b = std::fs::read(&p).unwrap();
+        // The second frame's middle overwritten: the first and third read.
         let mid = one + (b.len() - one) / 4;
         b[mid..mid + 8].copy_from_slice(&[0xAA; 8]);
         // And junk before a frame's start.
         let mut junk = vec![1, 2, 3];
         junk.extend(&b);
-        p.write(&junk).unwrap();
-        let got: Vec<u64> =
-            read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW - 10, NOW + 3600).iter().map(|e| e.at).collect();
+        std::fs::write(&p, &junk).unwrap();
+        let got: Vec<u64> = read(r.path(), NOW - 10, NOW + 3600).iter().map(|e| e.at).collect();
         assert_eq!(got, [NOW, NOW + 120]);
     }
 
     #[test]
     fn the_same_forecast_again_is_not_kept() {
         let r = tempfile::tempdir().unwrap();
-        let mut b = Batcher::new(store::nasfs::NasRoot::local_for_test(r.path().to_path_buf()));
+        let mut b = Batcher::new(r.path().to_path_buf());
         b.take(entry(NOW, 6000));
         // A minute on, the same target ending at the same time: the same forecast.
         b.take(entry(NOW + 60, 5940));
@@ -717,34 +579,23 @@ mod tests {
         assert_eq!(b.pending.len(), 2);
         b.flush();
         assert!(b.pending.is_empty() && b.since.is_none());
-        assert_eq!(read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW, NOW + 3600).len(), 2);
+        assert_eq!(read(r.path(), NOW, NOW + 3600).len(), 2);
     }
 
+    /// Task #1600: every day is kept as its own file for good, in the one form whatever its age,
+    /// and read back over any span; a day's forecast there twice (an import's frame beside its own)
+    /// is read once.
     #[test]
-    fn old_days_packed_by_month_kept_for_good_recent_kept_as_files() {
+    fn every_day_is_kept_as_a_file_for_good() {
         let r = tempfile::tempdir().unwrap();
         let d = |back: u64| journal::day(NOW - back * 86_400).unwrap();
-        for back in [20, 9, 8, 0] {
-            append(&store::nasfs::NasRoot::local_for_test(r.path()), &d(back), &[entry(NOW - back * 86_400, 60)])
-                .unwrap();
+        for back in [40, 20, 9, 8, 0] {
+            append(r.path(), &d(back), &[entry(NOW - back * 86_400, 60)]).unwrap();
         }
-        let rep = pack(&store::nasfs::NasRoot::local_for_test(r.path()), NOW, false, &|| {}).unwrap();
-        assert_eq!(rep.archive.days_archived, 3, "{rep:?}");
-        assert!(rep.archive.warnings.is_empty());
-        assert!(day_path(&store::nasfs::NasRoot::local_for_test(r.path()), &d(0)).exists());
-        assert!(!day_path(&store::nasfs::NasRoot::local_for_test(r.path()), &d(8)).exists());
-        let sep = codecs::tar::list_tar(&std::fs::read(r.path().join(ARCHIVE).join("2026-09.tar")).unwrap()).unwrap();
-        assert_eq!(sep.len(), 1);
-        // All four read back, packed or not; again: nothing to do.
-        assert_eq!(read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW - 21 * 86_400, NOW + 60).len(), 4);
-        assert_eq!(
-            pack(&store::nasfs::NasRoot::local_for_test(r.path()), NOW, false, &|| {}).unwrap().archive.days_archived,
-            0
-        );
-        // A late append to a packed day: merged into its month's tar next run.
-        append(&store::nasfs::NasRoot::local_for_test(r.path()), &d(8), &[entry(NOW - 8 * 86_400 + 60, 120)]).unwrap();
-        pack(&store::nasfs::NasRoot::local_for_test(r.path()), NOW, false, &|| {}).unwrap();
-        assert_eq!(read(&store::nasfs::NasRoot::local_for_test(r.path()), NOW - 8 * 86_400, NOW - 7 * 86_400).len(), 2);
+        append(r.path(), &d(20), &[entry(NOW - 20 * 86_400, 60)]).unwrap();
+        assert_eq!(poolstore::days(r.path(), poolstore::JSONL_ZST).len(), 5);
+        assert_eq!(read(r.path(), NOW - 41 * 86_400, NOW + 60).len(), 5);
+        assert_eq!(read(r.path(), NOW - 21 * 86_400, NOW - 19 * 86_400).len(), 1);
     }
 
     #[test]
@@ -821,12 +672,12 @@ mod tests {
 
     /// Recorded forecasts (SCENIC_FORECAST_RECORD: forecast-input.json files, ':' between, in the
     /// order made) as entries: their sizes, the ones kept (`Entry::key`), and those kept as one
-    /// batch's frame; with SCENIC_FCARCHIVE_ROOT, appended under that root. For measuring at live
+    /// batch's frame; with SCENIC_FCARCHIVE_DIR, appended in that folder. For measuring at live
     /// scale (unset: nothing).
     #[test]
     fn recorded_size() {
         let Ok(ps) = std::env::var("SCENIC_FORECAST_RECORD") else { return };
-        let mut b = Batcher::new(store::nasfs::NasRoot::local_for_test(PathBuf::new()));
+        let mut b = Batcher::new(PathBuf::new());
         let (mut n, mut raw, mut alone) = (0, 0, 0);
         for p in ps.split(':') {
             let r = Record::from_bytes(&std::fs::read(p).unwrap()).unwrap();
@@ -852,22 +703,10 @@ mod tests {
             b.pending.len(),
             compress(&batch).unwrap().len()
         );
-        if let Ok(root) = std::env::var("SCENIC_FCARCHIVE_ROOT") {
-            b.root = store::nasfs::NasRoot::local_for_test(PathBuf::from(root));
+        if let Ok(dir) = std::env::var("SCENIC_FCARCHIVE_DIR") {
+            b.dir = PathBuf::from(dir);
             b.flush();
             assert!(b.pending.is_empty());
         }
-    }
-
-    #[test]
-    fn merging_again_after_a_stop_neither_loses_nor_doubles() {
-        let n = |s: &str| s.to_string();
-        let tar = vec![(n("d/m1"), b"a\nb\n".to_vec()), (n("d/m2"), b"c\n".to_vec())];
-        // Packed then appended to (a stopped run, then a write): the day's file takes its place.
-        assert_eq!(merge(&tar, vec![(n("d/m1"), b"a\nb\nz\n".to_vec())])[0].1, b"a\nb\nz\n");
-        // A late file merged, the run stopped before its removal: not appended twice.
-        assert_eq!(merge(&tar, vec![(n("d/m1"), b"b\n".to_vec())]), tar);
-        // A late file: appended.
-        assert_eq!(merge(&tar, vec![(n("d/m2"), b"x\n".to_vec())])[1].1, b"c\nx\n");
     }
 }

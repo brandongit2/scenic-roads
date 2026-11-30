@@ -450,11 +450,9 @@ history file; a folder by its newest entry), so nothing a process of the Mac sti
 - written by nothing now: `loop-stall-sample-*.txt`, `round.json`, `battery-floor.moved` and
   `pageview-waits.json`.
 
-The coordinator's history, `coord/history.jsonl` (an older app's member broker's, or the one a
-lead's coordinator wrote before the Mac handed over), is not in the list, however old: a
-member's agent packs its days into the NAS's history archive under the Mac's member, from its
-start, and removes it only once a look a settling time after the pack finds every day's tar
-holding them and the file unchanged (`agent::histarchive::spawn_former`, docs/pool.md §7.5).
+The pool's store a lead wrote (`coord/history/`, `coord/forecasts/`, `coord/forecast-inputs/`,
+`live/`, and `coord/nas-import.json`: docs/storage.md, The pool's store) is not in the list,
+however old: it is the pool's data, kept where it was written when the Mac hands the lead over.
 
 A whole write cut off (`helper.json.<host>.<pid>.<n>.tmp`) is not in the list: `store::whole::write`
 sweeps its folder's day-old ones itself, hourly. Kept: `coord/` itself, the broker's folder (§9.3),

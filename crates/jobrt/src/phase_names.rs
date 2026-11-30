@@ -8,8 +8,8 @@
 //! step emits and the build page describes (tests/phase_names.rs), or, in `ENDED`, the last name of
 //! a phase no step runs now. What holds them:
 //! - catalog's, from before task #844 (30 Oct 2026) and #883 (1 Nov: the last catalogues no longer
-//!   listed): the history's catalog events to 1 Nov, which the NAS's history archive keeps for good
-//!   (agent::histarchive; agentcore::pubtimes reads any day of it);
+//!   listed): the history's catalog events to 1 Nov, which the lead's history days keep for good
+//!   (docs/storage.md, The pool's store; agentcore::pubtimes reads any day of it);
 //! - terrain-deep's and terrain-lo's, task #1097 (11 Nov 2026): the Macs' own timings logs
 //!   (`<agent>/timings.jsonl`, `scenic timings --here`; the lead's `coord/timings.jsonl` too, should
 //!   one hold them), until no Mac's holds a terrain-deep or terrain-lo run with the old name (a log

@@ -1089,7 +1089,7 @@ const fcLoading = () => h("span", { class: "fcload", role: "status", title: "Wai
 
 // ---- Jobs: the schedule ------------------------------------------------------------------------------
 // The history the schedule holds (task #787): the page view's seven days (coord::history::DAYS);
-// older days are in the archive (agent::histarchive), not read here.
+// older days are kept on the lead's disk (docs/storage.md, The pool's store), not read here.
 const HISTORY_S = 7 * 86400;
 // The jobs' ends from the history further back than the page's own events (`/api/history`, a
 // chunk at a time back to HISTORY_S ago: sums.js pastFrom), in the numbering they were read in.
@@ -1384,9 +1384,9 @@ function schedule(m) {
     lanes.append(h("div", "ln", "On the map"), tv.el);
   }
   lanes.append(h("div"), tl.axis);
-  withCard(tl.archive, "sched-archive", () => cardBody("Older history: in the archive", [
+  withCard(tl.archive, "sched-archive", () => cardBody("Older history: kept on the lead", [
     ["here", "the last 7 days (the history's days)"],
-    ["older", "on the NAS, a tar a day (state/coord/history-archive)"],
+    ["older", "on the lead's disk, a file a day (agent/coord/history), kept for good"],
     ["from this page", "not reachable"],
   ]));
   // The legend: the stages seen, in the build's order, each by its id; what a segment's look says;

@@ -1150,7 +1150,7 @@ A job run's id is `<epoch>-<n>`, a string: the lease the lead's coordinator firs
 under (`n`, the lease's number) and the epoch of the lead's store it was granted in. Epoch 0 is no
 lead's (a coordinator out of the pool, a hand-off drained from one). Where a run is recorded:
 
-- the history (`coord/history.jsonl`, `/api/history`): `job` on a worker's job's `lease`, `done`,
+- the history (`coord/history/<day>.jsonl`, `/api/history`): `job` on a worker's job's `lease`, `done`,
   `fail`, `lapse` and `cancel`, a lead's own job's `start`, `end` and `cancel`, a task's `task`,
   `task-fail` and `task-back`; a `merged` event's `data.done` keys (`<day>/<epoch>-<n>`) end in it;
 - the status: the coordinator's leases (`pool_view`'s `leases[].job`, beside the lease's own `id`),
@@ -1164,21 +1164,22 @@ under `lease` in a history event: read as `0-<n>` (its epoch unsaid). An app bef
 no `job`, and passes over a history event's run. A run's later lease, held again for it while it
 runs on (its own lapsed, or lost to a lead's restart), carries the run's id (`lease/<id>`'s `job`).
 
-## The build's history (`<agent>/coord/history.jsonl`, `/api/history`; agentcore::coord::history)
+## The build's history (`<agent>/coord/history/<day>.jsonl`, `/api/history`; agentcore::coord::history)
 
-The lead's coordinator's file, on its disk: a line an event (`history::Event` as JSON: `{seq, t,
+The lead's coordinator's files, on its disk, one a UTC day (the day of the event's `t`): a line an event (`history::Event` as JSON: `{seq, t,
 kind, worker?, job?, step?, targets?, secs?, ok?, held?, failed?, excused?, partial?, what?, note?, n?, data?, after?, v?, still_s?,
 rates?, gap_s?, threads?, progress?, left?, noted?}`, each absent when empty; `held: true` on the lead's own job's "end" whose targets are held against its Mac (docs/pool.md §7.5, Failures back off), and `failed: [target, …]` on it, a member's "fail" not interrupted and its "done" that failed (`ok` false): the targets alone held, those its job failed on or, naming none (killed, stopped, or failing in work of one target at a time), the one under way as it ended, with those that failed as it went on (the "end"'s `note` says which), absent when it named none and more than one was under way, which holds every target not done, as an event before task #1567 does; `excused` on those same events, why the failure isn't its Mac's fault (crate::coord::Fail::excused: stopped by the memory guard, or held on z6 tiles set aside alone), not counted toward its Mac's brake on the step (docs/pool.md §7.5, A Mac failing a step's jobs is braked on it); `partial: true` on a member's "done" well of only some of its lease's targets (`targets` those, `secs` the whole run's), which the forecast leaves out of each target's last run (docs/building.md, The forecast); `left: [[said, actual], …]` on the "end" or "done" of a leased job whose beats said its time left by its progress (`Leases::take_left`: s, what a beat said against what was left in fact less the time its job was stopped since, from its last beat back one each time that doubled, none within its beats' median gap of its end; docs/pool.md §7.2, Room held for a big job); `progress: {target?, done, total, since?, unit, secs}` on the "end", "done" or "fail" of a job that stopped short (not ok, or a member's "done" well of only some of its lease's targets), its last part's progress line as it stood: `target` a cost key, `since` what its first beat said already, `secs` the time from there (docs/building.md, The forecast); `v` on "fail" too; `noted: {member, process, n}` on an
 event a member noted, the note it was; a "lease"'s `data` its grant, `coord::granted_data`:
 `{threads, mem_mb, disk_mb, sized_s?, own?, why?, nas_w?, nas_measured?}`, `nas_w` the NAS weight
 it was granted under, thousandths of the NAS, and `nas_measured` whether by its targets' measured
-rates, both absent with the NAS budget off and before task #1178), appended as it happens (no `fsync`), rewritten
-whole (a temporary name, renamed over it) with its lines of the last 7 days once it holds twice the
-events kept and a thousand more; `seq` rises by one an event, across the coordinator's restarts
-(read back as it starts). Its coordinator holds the same week in memory, each event without its
-`data` but a `planned`'s. A rewrite that fails is tried again 10 minutes later
-(`history::REWRITE_AGAIN_S`). A member's broker keeps no file. Each finished day goes to the NAS's archive (below,
-`state/coord/history-archive/`).
+rates, both absent with the NAS budget off and before task #1178), appended as it happens (one
+write a line, no `fsync`), never rewritten and kept for good (docs/storage.md, The pool's store);
+`seq` rises by one an event, across the coordinator's restarts (read back from the last day as it
+starts). The days moved in from the NAS (agentcore::agent::nasimport) hold earlier leads' events,
+whose numbers are their own coordinators': a reader of a span sorts by `t`
+(`history::read_span`), one by number keeps the first line of each. Its coordinator holds the
+last 7 days in memory, each event without its `data` but a `planned`'s. A member's broker keeps
+no file.
 
 - **`POST /api/history {since, max?, data?}`** (the lead's port; `max` 500 by default, 5 000 at
   most): `{seq, epoch, events}`, the events after number `since`, oldest first; `seq` the last
@@ -1315,7 +1316,7 @@ step any of whose targets is one of its own (a step of no targets: every run of 
 targets, Mac and times are its own events'. The job's page reads it (docs/pipeline.md §5, A job's
 page), its step's medians from `POST /api/timings` (`{kind, last}`, also a page's to ask).
 
-## The forecasts' archive (`state/coord/forecasts/<day>.jsonl.zst`; agentcore::agent::fcarchive, docs/pool.md §7.9)
+## The forecasts' days (`<agent>/coord/forecasts/<day>.jsonl.zst`; agentcore::agent::fcarchive, docs/pool.md §7.9)
 
 A day's file (UTC) is zstd frames appended one after another (read frame by frame, a damaged frame
 skipped to the next frame's magic number): each a
@@ -1350,12 +1351,12 @@ batch of lines, a line a forecast, `fcarchive::Entry`:
   `at` for the first; may be negative) and its time (s: its end less its start). Back-to-back work
   makes the gaps mostly 0: a third of the size of unix times once compressed (`Entry::placed`
   reads them back as unix times).
-- A forecast the same as the last written (docs/pool.md §7.9) isn't written. Days older than 7 go
-  into `state/coord/forecasts-archive/<YYYY-MM>.tar`, a ustar of `<day>.jsonl.zst`, kept for good.
+- A forecast the same as the last written (docs/pool.md §7.9) isn't written. Every day is kept
+  for good, in its own file on the lead's disk (docs/storage.md, The pool's store).
 
-## The forecast inputs' archive (`state/coord/forecast-inputs/<day>.jsonl.zst`; agentcore::agent::fcinputs, docs/pool.md §7.9)
+## The forecast inputs' days (`<agent>/coord/forecast-inputs/<day>.jsonl.zst`; agentcore::agent::fcinputs, docs/pool.md §7.9)
 
-A day's file (UTC) is zstd frames appended one after another (read as the forecasts' archive's
+A day's file (UTC) is zstd frames appended one after another (read as the forecasts' days
 are: a damaged frame skipped to the next frame's magic number), each frame lines, a line an input:
 
 ```
@@ -1364,15 +1365,43 @@ are: a damaged frame skipped to the next frame's magic number), each frame lines
 
 - `term`: the epoch its lead led in when it made the forecast (in older inputs, a term's
   number); `at`: the forecast's time (the record's `input.now`); `record`:
-  the forecast's whole input, as the terms' `state/build/term/<E>/forecast-input.json` hold it
-  (below, Forecast input), uncompressed inside the frame.
+  the forecast's whole input (docs/pool.md §10, Forecast input), uncompressed inside the frame.
+  The old terms' `state/build/term/<E>/forecast-input.json` (the same record, raw or zstd) were
+  moved in once, each a frame of its own in the day of its `at`.
 - A frame is written with long-distance matching over a 64 MB window (`fcarchive::encoder`), so an
   input after the first in its frame is stored mostly as what changed since the ones before it.
-  A reader decodes a frame whole to read one of its inputs (`fcinputs::Input::record`). A frame
-  tried again after its write passed the NAS's deadline may be there twice; a reader keeps the
+  A reader decodes a frame whole to read one of its inputs (`fcinputs::Input::record`). An input
+  may be there twice (a frame the NAS's days held twice, moved in as it was); a reader keeps the
   first input at each time.
-- An input at most every 15 minutes (`fcinputs::EVERY_S`); days before the backtest's default span
-  (7 days, `fcinputs::KEEP_S`) are removed by the `gc` job's daily duties.
+- An input at most every 15 minutes (`fcinputs::EVERY_S`); every day kept for good.
+
+## The live days (`<agent>/live/<host>/<day>.bin.zst`; agentcore::agent::live, docs/pool.md §10, Live)
+
+A Mac's measures of one whole UTC day, zstd over the live store's own bytes (`live::encode`):
+`SCLIVE02`, then a u32 count of series, each its name (u16 length, UTF-8) and per ring its buckets
+with samples (u32 count; each slot u64, n u32, lo f32, hi f32, sum f64; a slot is unix seconds
+over the ring's step), little-endian. A day holds one ring alone, the finest that held all of it
+when it was written (a point a minute, or every 5 minutes). Written once, never over a day there.
+Days the NAS held (`state/live-archive/<host>/`) were moved into the lead's `live/` once; a day
+byte-identical under several hosts (the mini's own, under `Mac-mini-de-Brandon-2` and `-3` too)
+is kept under the host with the most days alone.
+
+## The NAS's copies' import (`<agent>/coord/nas-import.json`; agentcore::agent::nasimport)
+
+The lead's record of moving the NAS's copies into its store (docs/storage.md, The pool's store),
+written whole after each run:
+
+```
+{done, at, dry_run, verified: {<path>: {bytes, sha256, items, same_as?}}, failed?: {<path>: why},
+ removed?: [<path>, …], kept?: {<path>: why}}
+```
+
+- `verified`: each NAS file (its path under the project folder) read whole and found in the store:
+  its size, SHA-256 (hex) and items (distinct lines; a live day, 1); `same_as` the path of a live
+  day of another host with the same bytes. `failed`: those not verified; one keeps every NAS copy.
+- `removed`: the NAS's files and then folders removed, in order (none with `dry_run`); `kept`:
+  removals that failed, taken again by the next run. `done`: nothing left to remove; no run
+  follows.
 
 ## Server API
 
@@ -1724,8 +1753,8 @@ the id with the clicked point. A reader takes version 8 only.
     `state/build/brief.json`: `{term, seq, at, manifest, keys}` of that snapshot, written after it,
     read by readers of those alone (`Brief::now`). `manifest.json`, `jobs.json`, `pending.json`
     and `sizes.json` are the records before the pool (a new pool's first take-up is made from
-    them); no lead writes them. The terms' folders (`state/build/term/<E>/`) are neither written nor read, but their
-    `forecast-input.json` (the backtest's; docs/coordination.md §9).
+    them); no lead writes them. The terms' folders (`state/build/term/<E>/`) are neither written nor read; their
+    `forecast-input.json` files are moved into the lead's forecast inputs once (docs/coordination.md §9).
   - A job's hand-off, as a member keeps it (`agent/pool/saved.json`'s `mine.unwritten`, by key
     `<day>/<epoch>-<n>`) and posts it whole (`POST /pool/handoff {entry}`, kept in the lead's store
     as `handoff/<day>/<epoch>-<n>` until merged: docs/coordination.md §5.3): `{member, lease
@@ -1754,13 +1783,6 @@ the id with the clicked point. A reader takes version 8 only.
     sender's last 64 messages, `[[n, msg], …]`, `msg` one of `{"Cancel": …}`, `{"Retry": …}`; the
     lead sends none.
   - `state/coord/token`;
-    `state/coord/history-archive/<day>.tar` (a ustar of `<day>/<member>.jsonl`: the history's
-    events of a finished day, the lead's take-ups and step-downs as `kind: term`, packed from the
-    lead's `agent/coord/history.jsonl` by GC);
-    `state/coord/forecasts/<day>.jsonl.zst` (the lead's forecasts, The forecasts' archive above;
-    days older than 7 in `state/coord/forecasts-archive/<YYYY-MM>.tar`);
-    `state/coord/forecast-inputs/<day>.jsonl.zst` (the lead's forecast inputs, The forecast
-    inputs' archive above; days before the last 7 removed).
   - Leases carry `term` (the epoch they were granted in; header `x-pool-epoch` on the lead's answers) and `granted_at`; `/work/done {…, journaled: true}`; `/work/done` and
     `/work/fail` carry `floors`, `disks` (`[[cost key, MB], …]`) and `job_disk_mb`.
 - **State:** the agent's `status.json` in its folder (its heartbeat, at least every two minutes; the lead's asked of its coordinator, `/pool/view`): conditions,

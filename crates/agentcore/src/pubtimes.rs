@@ -18,7 +18,7 @@
 use crate::coord::history::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The history's event of a map server's adoption of the map at its `n` (at its `t`; its Mac the
 /// `worker`).
@@ -140,10 +140,9 @@ pub const JUST_BEGUN_S: u64 = 120;
 
 /// What the lead noted planned since the last catalogue (`planned_event`), by tile and key, and
 /// the served catalogue's z6 tiles as last read (`served_units`, once a catalogue). What it noted before
-/// a restart comes back from its coordinator's history (`begin`); before a change of lead, from
-/// the NAS's archive of the history (its finished days: the lead before's day it moved on is on
-/// that lead's disk alone), read on a thread of its own (`seed_from_nas`) so a slow share never
-/// holds the plan.
+/// a restart comes back from its coordinator's history (`begin`); from before the week its memory
+/// holds, from the history's days' files (crate::agent::poolstore; a lead before's days are on its
+/// disk alone), read on a thread of its own (`seed_from_days`) so the plan never waits on them.
 #[derive(Debug, Default)]
 pub struct PlannedNotes {
     began: u64,
@@ -161,8 +160,8 @@ impl PlannedNotes {
     }
 
     /// Its notes begin at `b` (the last catalogue's time); `own`: this coordinator's history. On a new
-    /// beginning, what `own` says was noted since; true when the NAS's must be read too
-    /// (`seed_from_nas`): `own` doesn't reach back to `b`, and it didn't just begin (at `now`).
+    /// beginning, what `own` says was noted since; true when the days' files must be read too
+    /// (`seed_from_days`): `own` doesn't reach back to `b`, and it didn't just begin (at `now`).
     pub fn begin(&mut self, b: u64, own: &[Event], now: u64) -> bool {
         if self.began == b {
             return false;
@@ -173,23 +172,17 @@ impl PlannedNotes {
         !covered && now.saturating_sub(b) > JUST_BEGUN_S
     }
 
-    /// The NAS's archive of the history since its notes began (`root`), read on a thread; taken up
-    /// by the next `new_tiles`.
-    pub fn seed_from_nas(&self, root: store::nasfs::NasRoot) {
+    /// The history's days' files (`dir`, the lead's: crate::agent::poolstore) since its notes began,
+    /// read on a thread; taken up by the next `new_tiles`.
+    pub fn seed_from_days(&self, dir: PathBuf) {
         let (b, seed) = (self.began, self.seed.clone());
         let spawned = std::thread::Builder::new().name("planned-seed".into()).spawn(move || {
-            let s = Self::nas_noted(&root, b);
+            let s = planned_since(&crate::coord::history::read_span(&dir, b, now_s() + 86_400), b);
             *seed.lock().unwrap_or_else(|e| e.into_inner()) = Some((b, s));
         });
         if let Err(e) = spawned {
-            eprintln!("agent: reading what was planned from the NAS: {e}");
+            eprintln!("agent: reading what was planned from the history: {e}");
         }
-    }
-
-    /// What the NAS's archive of the history (`root`) says was noted planned since `b`.
-    pub fn nas_noted(root: &store::nasfs::NasRoot, b: u64) -> BTreeSet<(String, String)> {
-        let days = now_s().saturating_sub(b) / 86400 + 1;
-        planned_since(&archived(root, now_s().saturating_sub(days * 86400), days), b)
     }
 
     /// Of `tiles` (tile, key), those not noted yet (the NAS's seed taken up first, if it came).
@@ -574,29 +567,30 @@ pub fn text(cats: &[CatalogueChain], units: &[UnitChain], last: usize) -> String
     o
 }
 
-/// The build's history of the last `days` days: the NAS's archive (`state/coord/history-archive/
-/// <day>.tar`, a finished day packed by GC: agent::histarchive), with the lead's own: the file
-/// `local` (this Mac's coordinator's, or one named) and, with the root given, the lead's coordinator's
-/// asked (`/api/history`: the last week's); duplicates once; the runs of jobs across a lead's
-/// restart mended (crate::coord::history::mend_runs).
-pub fn load_history(root: Option<&store::nasfs::NasRoot>, local: Option<&Path>, days: u64) -> Vec<Event> {
-    let mut out: Vec<Event> = Vec::new();
-    let since = now_s().saturating_sub(days * 86400);
-    let lines = |t: &str| -> Vec<Event> {
-        t.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| e.t >= since).collect()
+/// Where a history is read from (`load_history`).
+pub enum HistoryFrom<'a> {
+    /// The pool's store's history, its days' files (the lead's `coord/history`, or a copy of it:
+    /// crate::agent::poolstore): every day of the span, whatever its age.
+    Days(&'a Path),
+    /// A file of history lines (an event a line).
+    File(&'a Path),
+    /// The lead's coordinator, asked (`/api/history`): its last week's alone.
+    Lead,
+}
+
+/// The build's history of the last `days` days from `from`; duplicates once; the runs of jobs across
+/// a lead's restart mended (crate::coord::history::mend_runs).
+pub fn load_history(from: HistoryFrom, days: u64) -> Vec<Event> {
+    let now = now_s();
+    let since = now.saturating_sub(days * 86400);
+    let mut out: Vec<Event> = match from {
+        HistoryFrom::Days(d) => crate::coord::history::read_span(d, since, now + 86_400),
+        HistoryFrom::File(f) => std::fs::read_to_string(f)
+            .map(|t| t.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).collect())
+            .unwrap_or_default(),
+        HistoryFrom::Lead => asked_of_the_lead(),
     };
-    if let Some(r) = root {
-        out.extend(archived(r, since, days));
-    }
-    if let Some(t) = local.and_then(|l| std::fs::read_to_string(l).ok()) {
-        out.extend(lines(&t));
-    }
-    // (Asked of the lead too whenever the pool's root is given: a file here is the lead's only while
-    // this Mac leads, and a Mac that led before keeps its old one until its days are held in the
-    // archive, agent::histarchive::spawn_former. Its lines twice are kept once.)
-    if root.is_some() {
-        out.extend(asked_of_the_lead(root).into_iter().filter(|e| e.t >= since));
-    }
+    out.retain(|e| e.t >= since);
     let mut seen = BTreeSet::new();
     out.retain(|e| seen.insert(serde_json::to_string(&Event { seq: 0, ..e.clone() }).unwrap_or_default()));
     out.sort_by_key(|e| (e.t, e.seq));
@@ -604,29 +598,12 @@ pub fn load_history(root: Option<&store::nasfs::NasRoot>, local: Option<&Path>, 
     out
 }
 
-/// The NAS's archive of the history (agent::histarchive), its days from `since` (unix s), `days` of
-/// them, events from `since` on.
-fn archived(root: &store::nasfs::NasRoot, since: u64, days: u64) -> Vec<Event> {
-    let arch = root.join(crate::agent::histarchive::ARCHIVE);
-    let mut out = Vec::new();
-    for d in (0..=days).filter_map(|k| crate::pool::journal::day(since + k * 86400)) {
-        let tar = arch.join(format!("{d}.tar"));
-        if let Ok(members) = tar.read().map_err(anyhow::Error::from).and_then(|t| codecs::tar::list_tar(&t)) {
-            for (_, b) in members {
-                let t = String::from_utf8_lossy(&b);
-                out.extend(t.lines().filter_map(|l| serde_json::from_str::<Event>(l).ok()).filter(|e| e.t >= since));
-            }
-        }
-    }
-    out
-}
-
 /// The lead's history as its coordinator answers it (`/api/history`, a page of events at a time,
-/// each with its `data`, which the lead reads from its file for it): none when there's no lead to
+/// each with its `data`, which the lead reads from its files for it): none when there's no lead to
 /// ask, or it doesn't answer.
-fn asked_of_the_lead(root: Option<&store::nasfs::NasRoot>) -> Vec<Event> {
+fn asked_of_the_lead() -> Vec<Event> {
     let home = coordwire::lead::this_macs_agent();
-    let Ok(Some(c)) = crate::coord::client::Client::to_lead(home.as_deref(), root, &store::sys::host_name()) else {
+    let Ok(Some(c)) = crate::coord::client::Client::to_lead(home.as_deref(), None, &store::sys::host_name()) else {
         return Vec::new();
     };
     let mut out: Vec<Event> = Vec::new();
@@ -928,18 +905,16 @@ mod tests {
         assert_eq!(new.len(), 1);
         n.note(&new);
         assert!(n.new_tiles(&[pair("6/1/2", "bbbbbbbbbbbbbbbb")]).is_empty());
-        // A new lead: its history begins after; the NAS's archive says what was noted.
+        // Memory not reaching back: the history's days' files say what was noted.
         let d = tempfile::tempdir().unwrap();
         let t = now_s() - 300;
         let day = crate::pool::journal::day(t + 10).unwrap();
-        let arch = d.path().join(crate::agent::histarchive::ARCHIVE);
-        std::fs::create_dir_all(&arch).unwrap();
         let line = serde_json::to_string(&Event { t: t + 10, ..noted.clone() }).unwrap() + "\n";
-        let tar = codecs::tar::build(&[(format!("{day}/m-a.jsonl"), line.into_bytes())]).unwrap();
-        std::fs::write(arch.join(format!("{day}.tar")), tar).unwrap();
+        let p = crate::agent::poolstore::day_path(d.path(), &day, crate::agent::poolstore::JSONL);
+        crate::agent::poolstore::append(&p, line.as_bytes(), false).unwrap();
         let mut m = PlannedNotes::default();
         assert!(m.begin(t, &[ev("agent", t + 100)], t + 300));
-        m.seed_from_nas(store::nasfs::NasRoot::local_for_test(d.path().to_path_buf()));
+        m.seed_from_days(d.path().to_path_buf());
         for _ in 0..200 {
             if m.seed.lock().unwrap().is_some() {
                 break;
@@ -947,7 +922,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(m.new_tiles(&[pair("6/1/1", "aaaaaaaaaaaaaaaa")]).is_empty());
-        // Just begun: no NAS read.
+        // Just begun: no read.
         assert!(!PlannedNotes::default().begin(t, &[], t + 30));
         // The served catalogue: read once, and again for a newer one.
         let cat = |n: u64, base: &str| {
@@ -981,28 +956,30 @@ mod tests {
         assert_eq!(CatalogueStats::from_log("nothing"), None);
     }
 
-    /// Task #1119: the history is the NAS's archive (each finished day's tar) and the lead's own
-    /// file (its coordinator's, the week's), each event once.
+    /// Task #1119, #1600: the history is the store's days' files, every day of the span whatever its
+    /// age (a day twice, an import's line beside its own, once); or a file named.
     #[test]
-    fn the_history_is_the_archive_and_the_leads_own_each_once() {
+    fn the_history_is_the_stores_days_each_event_once() {
         let d = tempfile::tempdir().unwrap();
-        let t = now_s() - 86400;
-        let day = crate::pool::journal::day(t).unwrap();
+        let t = now_s() - 20 * 86400;
         let line = |e: &Event| serde_json::to_string(e).unwrap() + "\n";
         let a = Event { seq: 1, ..ev("catalog", t) };
         let b = Event { seq: 2, ..ev("merged", t + 1) };
         let c = Event { seq: 3, ..ev("pause", now_s()) };
-        let arch = d.path().join(crate::agent::histarchive::ARCHIVE);
-        std::fs::create_dir_all(&arch).unwrap();
-        let members = vec![(format!("{day}/m-a.jsonl"), line(&a).into_bytes())];
-        std::fs::write(arch.join(format!("{day}.tar")), codecs::tar::build(&members).unwrap()).unwrap();
-        let local = d.path().join("history.jsonl");
-        std::fs::write(&local, line(&a) + &line(&b) + &line(&c)).unwrap();
-        let root = store::nasfs::NasRoot::local_for_test(d.path());
-        let h = load_history(Some(&root), Some(&local), 3);
+        let days = d.path().join("history");
+        for e in [&a, &b, &a, &c] {
+            let p = crate::agent::poolstore::day_path(
+                &days,
+                &crate::pool::journal::day(e.t).unwrap(),
+                crate::agent::poolstore::JSONL,
+            );
+            crate::agent::poolstore::append(&p, line(e).as_bytes(), false).unwrap();
+        }
+        let h = load_history(HistoryFrom::Days(&days), 21);
         assert_eq!(h.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["catalog", "merged", "pause"]);
+        assert_eq!(load_history(HistoryFrom::Days(&days), 3).len(), 1, "the span's alone");
         let only = d.path().join("h.jsonl");
-        std::fs::write(&only, line(&b)).unwrap();
-        assert_eq!(load_history(None, Some(&only), 2).len(), 1, "the lead's own alone");
+        std::fs::write(&only, line(&c)).unwrap();
+        assert_eq!(load_history(HistoryFrom::File(&only), 2).len(), 1, "a file named");
     }
 }

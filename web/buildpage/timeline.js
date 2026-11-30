@@ -66,7 +66,7 @@ export function createTimeline({ relations = () => null, onLit = () => {}, onRep
   // (An archive box: a lid over a box with a slot.)
   archive.innerHTML = `<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M1.5 2.5h9v2.5h-9zM2.5 5v4.5h7V5M5 7h2" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>`;
   archive.setAttribute("role", "img");
-  archive.setAttribute("aria-label", "Older history is in the archive, not shown here");
+  archive.setAttribute("aria-label", "Older history is kept on the lead, not shown here");
   archive.hidden = true;
   // (The link over the segment with an `href` under the pointer: one, moved to it.)
   const link = document.createElement("a");

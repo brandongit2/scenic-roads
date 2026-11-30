@@ -188,7 +188,7 @@ def where_the_data_lives(t):
         "layers": "what the map draws: root, lo and hi packs, or one bundle a layer; the basemap",
         "work": "build intermediates, not served",
         "cache": "what z6 tiles keep for their later runs",
-        "state": "the records' snapshot, the lead's declaration, archives, backups",
+        "state": "the records' snapshot, the lead's declaration, backups",
     }
     if sorted(folders) != sorted(said):
         fail(f"docs/storage.md's tree has the folders {sorted(folders)}, the diagram says {sorted(said)}: "
@@ -212,9 +212,12 @@ def where_the_data_lives(t):
     s_lead.has("crates/agentcore/src/coord/mod.rs", r'let dir = s\.dir\.join\("store"\)')
     maplog = s_lead.of("crates/agentcore/src/agent/publish.rs", r'pub const MAPLOG: &str = "([^"]+)"')
     gcq = s_lead.of("crates/store/src/map/gc.rs", r'pub const FILE: &str = "([^"]+)"')
-    # The history's writer: the lead's coordinator loads and appends it in its folder.
-    hist = s_lead.of("crates/agentcore/src/coord/mod.rs",
-                     r'history::History::load\(.*lead\.then\(\|\| dir\.join\("([^"]+)"\)\)')
+    # The history's writer: the lead's coordinator loads and appends it in its folder, a file a day.
+    s_lead.has("crates/agentcore/src/coord/mod.rs",
+               r'history::History::load\(.*lead\.then\(\|\| dir\.join\(poolstore::HISTORY\)\)')
+    hist = s_lead.of("crates/agentcore/src/agent/poolstore.rs", r'pub const HISTORY: &str = "([^"]+)"')
+    fcs = s_lead.of("crates/agentcore/src/agent/poolstore.rs", r'pub const FORECASTS: &str = "([^"]+)"')
+    ins = s_lead.of("crates/agentcore/src/agent/poolstore.rs", r'pub const INPUTS: &str = "([^"]+)"')
     rel = s_lead.of("crates/jobrt/src/appupdate.rs", r'pub const RELEASES: &str = "([^"]+)"')
     lead = box("The lead's own disk",
                rows([
@@ -223,7 +226,8 @@ def where_the_data_lives(t):
                    ("`agent/coord/store/`",
                     "the pool's state, a snapshot and a log: leases, the members' beats, hand-offs taken, holds, settings"),
                    (f"`agent/{maplog}/`", f"the map (every file the map server reads) and the log of its updates; GC's queue, <code>{E(gcq)}</code>"),
-                   (f"`agent/coord/{hist}`", "the week's history"),
+                   (f"`agent/coord/{hist}/` · `{fcs}/` · `{ins}/`",
+                    "the pool's store: the history, the forecasts and their inputs, a file a day, kept for good"),
                    (f"`{rel}/`", "the live app release and the one before"),
                ]), s_lead)
 

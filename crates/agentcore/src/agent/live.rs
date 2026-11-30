@@ -1,15 +1,18 @@
 //! The live store (docs/pool.md §10, Live): each Mac's own measures as series over time, kept in
-//! rings on its own disk (never the NAS) and answered by its port's `POST /api/live`.
+//! rings and days on its own disk (never the NAS) and answered by its port's `POST /api/live`.
 //!
 //! - **Rings**: each series in four, by resolution (`TIERS`): a point a second for an hour, every
 //!   10 s for a day, a minute for three days, 5 minutes for seven (task #624). A point is a bucket
 //!   of the samples in its time: the least, the mean and the most. A sample goes into all four.
-//! - **Archived to the NAS** (task #624, `Store::archive`): each whole UTC day of the last seven,
+//! - **The days** (tasks #624, #1600, `Store::keep_days`): each whole UTC day of the last seven,
 //!   once, from the finest ring still holding all of it (yesterday's a point a minute, older ones
-//!   every 5 min), one file per Mac per day: `ARCHIVE/<host>/<day>.bin.zst` (`encode`'s bytes, that
-//!   ring alone, zstd), written in one create and rename. Kept for good. On the NAS sampler's
-//!   thread, never the agent's loop or the pool's lock: the Mac's folder listed once as the agent
-//!   starts, then one write a day.
+//!   every 5 min), a file a day in the pool's store on this Mac's disk (crate::agent::poolstore):
+//!   `<agent>/live/<host>/<day>.bin.zst` (`encode`'s bytes, that ring alone, zstd), written once and
+//!   never over a day there. Kept for good, nothing of it on the NAS. On the sampler's thread, never
+//!   the agent's loop or the pool's lock: the folder listed once as the agent starts, then one
+//!   write a day. On the lead, beside its own, the days of every Mac the NAS held
+//!   (crate::agent::nasimport); a member's own stay on its disk until it pushes its samples to the
+//!   lead (task #1601, planned). No reader answers them yet: `/api/live` answers the rings.
 //! - **Kept on this Mac's disk**: the whole store written (create and rename) in the agent's folder
 //!   (`FILE`) every `SAVE_EVERY` and as the agent stops, read back as it starts. A bucket older than
 //!   its ring's span is never answered.
@@ -90,11 +93,8 @@ fn samples_of(b: &Bucket) -> Vec<f64> {
     }
 }
 
-/// The NAS folder of the live store's days (`Store::archive`), a folder per Mac.
-pub const ARCHIVE: &str = "state/live-archive";
-
-/// How often the NAS sampler's thread looks for a day to archive.
-const ARCHIVE_EVERY: Duration = Duration::from_secs(3600);
+/// How often the sampler's thread looks for a whole day to keep (`Store::keep_days`).
+const DAYS_EVERY: Duration = Duration::from_secs(3600);
 
 /// The most points a series in one answer (the ring's buckets grouped past it): an hour by the
 /// second is 6 s a point, a page's first ask ~100 kB a Mac rather than ~1.5 MB.
@@ -364,8 +364,8 @@ pub struct Store {
     host: String,
     /// The NAS's root while a build runs (`set_nas`): its latency sampled meanwhile alone.
     nas: Mutex<Option<store::nasfs::NasRoot>>,
-    /// The NAS's root whenever the agent reads it (`set_root`): the days archived there; and the
-    /// link it's reached by (`set_link`).
+    /// The NAS's root whenever the agent reads it (`set_root`), and the link it's reached by
+    /// (`set_link`).
     root: Mutex<Reach>,
     /// The proxy's counts (`set_net`): answered as `net`, their rates sampled.
     net: Mutex<Option<Arc<jobrt::budget::net::Net>>>,
@@ -742,32 +742,36 @@ impl Store {
         self.record(DISK_RESERVED, t, reserved as f64 / GB);
     }
 
-    /// The NAS's root, whether or not a build runs: the days archived there (`archive`).
+    /// The NAS's root, whether or not a build runs: the link it's reached by (`set_link`).
     pub fn set_root(&self, root: Option<&store::nasfs::NasRoot>) {
         if let Ok(mut n) = self.root.lock() {
             n.root = root.cloned();
         }
     }
 
-    /// Archives to `root` (`ARCHIVE`, module doc) each whole UTC day of the coarsest ring's span
-    /// before `now`'s not in `done` (its files' names, `<day>.bin.zst`; the Mac's folder listed into
-    /// it first when empty), each from the finest ring holding all of it. The days written (a day
-    /// with no samples is noted done, not written).
-    pub fn archive(
+    /// The days' folder of this Mac's series in the agent's folder `home` (module doc, The days).
+    pub fn days_dir(&self, home: &Path) -> PathBuf {
+        home.join(super::poolstore::LIVE).join(&self.host)
+    }
+
+    /// Keeps in `home`'s days' folder (`days_dir`) each whole UTC day of the coarsest ring's span
+    /// before `now`'s not in `done` (its files' names, `<day>.bin.zst`; the folder listed into it
+    /// first when empty), each from the finest ring holding all of it, written once and never over
+    /// a day already there (one the lead's import brought: crate::agent::nasimport). The days
+    /// written (a day with no samples is noted done, not written).
+    pub fn keep_days(
         &self,
-        root: &store::nasfs::NasRoot,
+        home: &Path,
         now: u64,
         done: &mut std::collections::BTreeSet<String>,
-    ) -> anyhow::Result<usize> {
-        let dir = root.join(ARCHIVE).join(&self.host);
+    ) -> std::io::Result<usize> {
+        let dir = self.days_dir(home);
         if done.is_empty() {
-            let d = dir.clone();
-            let names = super::nasread::with(&dir, move || match d.read_dir() {
-                Ok(rd) => Ok(rd.into_iter().map(|e| e.name).collect::<Vec<_>>()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-                Err(e) => Err(e),
-            })?;
-            done.extend(names);
+            done.extend(
+                super::poolstore::days(&dir, super::poolstore::BIN_ZST)
+                    .into_iter()
+                    .map(|(d, _)| format!("{d}{}", super::poolstore::BIN_ZST)),
+            );
             // (Listed: never again, though nothing is there.)
             done.insert(String::new());
         }
@@ -800,15 +804,17 @@ impl Store {
             };
             if !day_s.is_empty() {
                 let bytes = zstd::encode_all(&encode(&day_s)[..], 9)?;
-                let (d, f) = (dir.clone(), dir.join(&name));
-                super::nasread::write(&f.clone(), move || {
-                    d.create_dir_all()?;
-                    let tmp = f.with_extension("zst.tmp");
-                    tmp.write(&bytes)?;
-                    tmp.rename(&f)?;
-                    Ok(())
-                })?;
-                wrote += 1;
+                std::fs::create_dir_all(&dir)?;
+                let (tmp, f) = (dir.join(format!("{name}.tmp")), dir.join(&name));
+                std::fs::write(&tmp, &bytes)?;
+                // (Linked into place: a day already there, an import's, is never written over.)
+                let placed = std::fs::hard_link(&tmp, &f);
+                std::fs::remove_file(&tmp)?;
+                match placed {
+                    Ok(()) => wrote += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
             }
             done.insert(name);
         }
@@ -1001,7 +1007,8 @@ fn now_s() -> u64 {
 
 /// Starts the samplers (once a process: the agent's, on a real Mac): this Mac's measures into
 /// `store` (module doc), its disk's free space where `home` is, the jobs as `guard` watches them;
-/// the NAS's latency on a thread of its own. The store written every `SAVE_EVERY`.
+/// the NAS's latency on a thread of its own. The store written every `SAVE_EVERY`, its whole days
+/// kept every `DAYS_EVERY` (`Store::keep_days`).
 pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) {
     if store.sampling.swap(true, Ordering::SeqCst) {
         return;
@@ -1012,6 +1019,7 @@ pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) 
         .spawn(move || {
             let mut saved = std::time::Instant::now();
             let mut rates = Rates::default();
+            let (mut done, mut kept) = (std::collections::BTreeSet::new(), None::<std::time::Instant>);
             loop {
                 let t = now_s();
                 let cpu = jobrt::sys::thread_cpu_ns();
@@ -1020,6 +1028,12 @@ pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) 
                 if saved.elapsed() >= SAVE_EVERY {
                     s.save();
                     saved = std::time::Instant::now();
+                }
+                if kept.is_none_or(|k| k.elapsed() >= DAYS_EVERY) {
+                    kept = Some(std::time::Instant::now());
+                    if let Err(e) = s.keep_days(&home, t, &mut done) {
+                        eprintln!("agent: keeping the live store's days: {e}");
+                    }
                 }
                 // (On the next second.)
                 let ms =
@@ -1030,25 +1044,13 @@ pub fn spawn(store: Arc<Store>, home: PathBuf, guard: super::memguard::Sampler) 
         .ok();
     std::thread::Builder::new()
         .name("live-nas".into())
-        .spawn(move || {
-            let mut done = std::collections::BTreeSet::new();
-            let mut looked: Option<std::time::Instant> = None;
-            loop {
-                let root = store.nas.lock().ok().and_then(|n| n.clone());
-                if let Some(r) = root {
-                    let t = now_s();
-                    store.record(NAS_MS, t, super::nasread::probe(&r.path()).as_secs_f64() * 1000.0);
-                }
-                // (The days archived, an hour apart: tried again an hour on when the NAS failed.)
-                let root = store.root.lock().ok().and_then(|n| n.root.clone());
-                if let Some(r) = root.filter(|_| looked.is_none_or(|l| l.elapsed() >= ARCHIVE_EVERY)) {
-                    looked = Some(std::time::Instant::now());
-                    if let Err(e) = store.archive(&r, now_s(), &mut done) {
-                        eprintln!("agent: archiving the live store's days: {e:#}");
-                    }
-                }
-                std::thread::sleep(NAS_EVERY);
+        .spawn(move || loop {
+            let root = store.nas.lock().ok().and_then(|n| n.clone());
+            if let Some(r) = root {
+                let t = now_s();
+                store.record(NAS_MS, t, super::nasread::probe(&r.path()).as_secs_f64() * 1000.0);
             }
+            std::thread::sleep(NAS_EVERY);
         })
         .ok();
 }
@@ -1740,12 +1742,13 @@ mod tests {
         assert_eq!(back[LOAD].buckets(2, 0, u64::MAX), ser.buckets(2, 0, u64::MAX));
     }
 
-    /// Task #624: each whole day of the last seven archived once, one file a Mac a day, from the
-    /// finest ring holding it whole (yesterday by the minute, older by 5 minutes); the folder
-    /// listed once; a day already there not written again; today's never.
+    /// Tasks #624, #1600: each whole day of the last seven kept once on this Mac's disk, one file a
+    /// day, from the finest ring holding it whole (yesterday by the minute, older by 5 minutes); the
+    /// folder listed once; a day already there (an import's) not written again, nor over; today's
+    /// never.
     #[test]
-    fn the_days_are_archived_once_each_from_the_finest_ring_holding_them() {
-        let root = tempfile::tempdir().unwrap();
+    fn the_days_are_kept_once_each_from_the_finest_ring_holding_them() {
+        let home = tempfile::tempdir().unwrap();
         let day = 86_400;
         let today = 1_700_000_000 / day * day;
         let now = today + 3600;
@@ -1756,9 +1759,16 @@ mod tests {
             s.record(LOAD, t, (t % 13) as f64);
             t += 60;
         }
+        // (An import's day already there: kept as it is.)
+        let dir = home.path().join(super::super::poolstore::LIVE).join("m1");
+        let imported = format!("{}.bin.zst", crate::pool::journal::day(today - 3 * day).unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&imported), b"imported").unwrap();
         let mut done = std::collections::BTreeSet::new();
-        assert_eq!(s.archive(&store::nasfs::NasRoot::local_for_test(root.path()), now, &mut done).unwrap(), 6);
-        let dir = root.path().join(ARCHIVE).join("m1");
+        assert_eq!(s.keep_days(home.path(), now, &mut done).unwrap(), 5);
+        assert_eq!(std::fs::read(dir.join(&imported)).unwrap(), b"imported");
+        std::fs::remove_file(dir.join(&imported)).unwrap();
+        assert_eq!(s.keep_days(home.path(), now, &mut Default::default()).unwrap(), 1, "listed again: it alone");
         let mut names: Vec<String> =
             std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
@@ -1774,14 +1784,12 @@ mod tests {
         assert_eq!(o[LOAD].buckets(3, 0, u64::MAX).len(), 288);
         assert_eq!(o[LOAD].buckets(3, 0, u64::MAX)[0].slot * 300, today - 6 * day);
         // (Again: nothing new; a new agent lists the folder and writes nothing either.)
-        assert_eq!(s.archive(&store::nasfs::NasRoot::local_for_test(root.path()), now, &mut done).unwrap(), 0);
-        assert_eq!(
-            s.archive(&store::nasfs::NasRoot::local_for_test(root.path()), now, &mut Default::default()).unwrap(),
-            0
-        );
+        assert_eq!(s.keep_days(home.path(), now, &mut done).unwrap(), 0);
+        assert_eq!(s.keep_days(home.path(), now, &mut Default::default()).unwrap(), 0);
         // (A day on: today's, now whole, alone.)
-        assert_eq!(s.archive(&store::nasfs::NasRoot::local_for_test(root.path()), now + day, &mut done).unwrap(), 1);
+        assert_eq!(s.keep_days(home.path(), now + day, &mut done).unwrap(), 1);
         assert!(dir.join(format!("{}.bin.zst", crate::pool::journal::day(today).unwrap())).exists());
+        assert!(!home.path().join("state").exists(), "nothing on the NAS's paths");
     }
 
     /// Task #516: the proxy's counts answered as `net`, and its bytes as rates by the second.

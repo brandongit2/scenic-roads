@@ -1494,8 +1494,8 @@ planner's plan.rs 83, agent/membership.rs 81, sched 76, gc 72; `git log --numsta
   (`agentbase::agent::jobs`, `agentbase::coord::sched`, `agentbase::pool::records` …, so the docs'
   `agent::jobs` and `coord::sched` keep naming the same files): agent's `answered, asks, backup,
   beat, brokering, bus, cataloguesview, cond, dsm, every, fcarchive, fccheck, fcinputs, flags,
-  forecast, gc, gcqueue, heal, histarchive, jobs, live, memfloor, memguard, nasread, placement,
-  progress, publish, redo, regionsview, resume, room, seam, settings, share, spans, stray`;
+  forecast, gc, gcqueue, heal, jobs, live, memfloor, memguard, nasimport, nasread, placement,
+  poolstore, progress, publish, redo, regionsview, resume, room, seam, settings, share, spans, stray`;
   coord's `asks, beats, brief, brokers, client, handoffs, history, inbox, jobspans, kept, lease,
   maproutes, sched, task`; pool whole; needs, paces, uses, pubtimes, answers, menu, cli. On inputs
   and the crates below it, as agentcore is now, beside the families.
@@ -1626,12 +1626,11 @@ after each step that moves a crate boundary.
   the vocabulary (6.3k: jobs, seam, every, bus, nasread, backup, redo, progress, coord's history,
   task, asks and types, pool's journal, records, nas and store, cli), then on it, side by side, F,
   the scheduler and the forecast (10.0k: sched, needs, paces, uses, forecast, fccheck, fcarchive,
-  fcinputs, histarchive, placement), P, the pool (1.0k: its root, driver, beat, reachable, sim's
+  fcinputs, placement), P, the pool (1.0k: its root, driver, beat, reachable, sim's
   tests), and R, the agent's and the coordinator's other parts (15.9k). Crossing today, to move
   first (`--cut` each): F → R 10 mentions (memguard's `step_of_key` and `Floor`, lease's `Work`);
-  R → F 12 (gc running the forecast archives' upkeep, `fcarchive::pack`, `fcinputs::prune`,
-  `histarchive::run`, which the loop would call instead; live's `MacRoom`, flags' `paces::mac_of`,
-  room's `needs::cache_of`, settings' `JOB_S`, pubtimes' `ARCHIVE`); R → P 8 (`pool::Member` and
+  R → F (live's `MacRoom`, flags' `paces::mac_of`,
+  room's `needs::cache_of`, settings' `JOB_S`); R → P 8 (`pool::Member` and
   `is_member_id`, buildstore's, named there; `OUT_OF_TOUCH_S`, `reachable::Cause`); W → above 13
   (seam's signature types `ReadTarget` and `DepthKeep`, the publish line; `needs::p90`,
   `memguard::targets`, `cli::check_command`).

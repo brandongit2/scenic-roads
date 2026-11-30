@@ -1,44 +1,39 @@
-//! The forecast inputs' archive (docs/pool.md §7.9, task #933): the lead's forecast inputs
+//! The forecast inputs (docs/pool.md §7.9, task #933): the lead's forecast inputs
 //! (`forecast::Record`, the forecast's whole input) kept for the backtest (`scenic forecast-check
-//! --replay`, crate::agent::fccheck), by term and time. Its own write path: before it, the backtest
-//! read the terms' `forecast-input.json`, which the lead wrote only while a member read the
-//! page's files on the NAS (that gate deleted with task #1036), and none has since 31 Oct 2026.
+//! --replay`, crate::agent::fccheck), by term and time, in the pool's store (crate::agent::poolstore).
 //!
 //! - **What:** an input at most every `EVERY_S` (the backtest's shortest horizon,
-//!   `fccheck::HORIZONS`), the first the lead's archive thread is handed after it: a replay costs
-//!   seconds an input, so a minute's inputs would be more than a backtest can rerun.
-//! - **Where:** `state/coord/forecast-inputs/<day>.jsonl.zst`, one file a day (UTC), written by
-//!   the forecasts' archive's thread (crate::agent::fcarchive::Archiver: never the pool's lock nor
-//!   a coordinator's handler). A line an input, `{term, at, record}`; the lines appended in zstd
-//!   frames (`fcarchive::encoder`: long-distance matching, so an input is stored mostly as what
+//!   `fccheck::HORIZONS`), the first the lead's forecasts' thread is handed after it: a replay
+//!   costs seconds an input, so a minute's inputs would be more than a backtest can rerun.
+//! - **Where:** `<agent>/coord/forecast-inputs/<day>.jsonl.zst` on the lead's disk, one file a day
+//!   (UTC), written by the forecasts' thread (crate::agent::fcarchive::Archiver: never the pool's
+//!   lock nor a coordinator's handler). A line an input, `{term, at, record}`; the lines appended in
+//!   zstd frames (`fcarchive::encoder`: long-distance matching, so an input is stored mostly as what
 //!   changed since the one before it in its frame), one append a frame: once the inputs waiting
 //!   hold `FRAME_RAW` of JSON (the frame's window) or the oldest has waited `FLUSH`. A frame that
 //!   fails is kept and tried again after `FLUSH` (its oldest dropped, said, past `FRAME_RAW`); one
 //!   waiting when the agent stops is lost (`FLUSH` at most), as `fcarchive`'s batch is.
-//! - **Kept:** `KEEP_S`, the span the backtest reads by default (`fccheck::SPAN_S`): the daily
-//!   `gc` job removes the days before it (`prune`).
+//! - **Kept** for good, every day (~23–30 MB a day): the backtest reads any span of them.
 
 use super::forecast::Record;
-use super::{fcarchive, fccheck, nasread};
+use super::{fcarchive, fccheck, poolstore};
 use crate::pool::journal;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const DIR: &str = "state/coord/forecast-inputs";
-/// An input archived at most this often (s): the backtest's shortest horizon, so each of its
-/// horizons has inputs made within it.
+/// An input kept at most this often (s): the backtest's shortest horizon, so each of its horizons
+/// has inputs made within it.
 pub const EVERY_S: u64 = fccheck::HORIZONS[0].0;
 /// A frame is appended once the inputs waiting hold this much JSON (its window: each input can
 /// refer to all those before it in the frame)…
-const FRAME_RAW: u64 = 1 << fcarchive::WINDOW_LOG;
+pub(crate) const FRAME_RAW: u64 = 1 << fcarchive::WINDOW_LOG;
 /// …or the oldest has waited this long (a failed frame tried again after it too).
 const FLUSH: Duration = Duration::from_secs(4 * EVERY_S);
-/// The days kept (s back from now): the backtest's default span.
-pub const KEEP_S: u64 = fccheck::SPAN_S;
 
 /// A forecast's input as the lead's pool step hands it over: the epoch its lead leads in (a term's
 /// number before docs/coordination.md step 8c: the archive's key stays `term`), its time (the
@@ -49,9 +44,10 @@ pub struct Given {
     pub bytes: Vec<u8>,
 }
 
-/// The inputs waiting for their frame, on the forecasts' archive's thread.
+/// The inputs waiting for their frame, on the forecasts' thread.
 pub struct Batch {
-    root: store::nasfs::NasRoot,
+    /// The inputs' folder (`poolstore::INPUTS` in the lead's coordinator's).
+    dir: PathBuf,
     /// The last input taken's time.
     last: Option<u64>,
     /// Those waiting, with their JSON's length.
@@ -63,8 +59,8 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub fn new(root: store::nasfs::NasRoot) -> Batch {
-        Batch { root, last: None, pending: Vec::new(), since: None, failed: None, flush_after: FLUSH }
+    pub fn new(dir: PathBuf) -> Batch {
+        Batch { dir, last: None, pending: Vec::new(), since: None, failed: None, flush_after: FLUSH }
     }
 
     /// `g` kept unless one was taken within `EVERY_S` before it (or its bytes don't read).
@@ -74,7 +70,7 @@ impl Batch {
         }
         let raw = match json_len(&g.bytes) {
             Ok(n) => n,
-            Err(e) => return eprintln!("agent: the forecast's input at {} not archived: {e}", g.at),
+            Err(e) => return eprintln!("agent: the forecast's input at {} not kept: {e}", g.at),
         };
         self.last = Some(g.at);
         self.since.get_or_insert_with(Instant::now);
@@ -86,7 +82,7 @@ impl Batch {
                 n += 1;
             }
             if n > 0 {
-                eprintln!("agent: the forecast inputs' archive dropped {n} input(s): the NAS isn't taking them");
+                eprintln!("agent: the forecast inputs dropped {n} input(s): the disk isn't taking them");
             }
         }
     }
@@ -120,11 +116,8 @@ impl Batch {
                 continue;
             }
             let given: Vec<&Given> = ps.iter().map(|p| &p.0).collect();
-            if let Err(e) = frame(&given)
-                .map_err(anyhow::Error::from)
-                .and_then(|z| fcarchive::append_frame(day_path(&self.root, &day), z))
-            {
-                eprintln!("agent: the forecast inputs' archive, {day}: {e:#} (kept for the next frame)");
+            if let Err(e) = frame(&given).and_then(|z| poolstore::append(&day_path(&self.dir, &day), &z, false)) {
+                eprintln!("agent: the forecast inputs, {day}: {e:#} (kept for the next frame)");
                 self.pending.extend(ps);
                 self.failed = Some(Instant::now());
             }
@@ -174,8 +167,8 @@ pub fn frame(inputs: &[&Given]) -> io::Result<Vec<u8>> {
 }
 
 /// A day's file.
-pub fn day_path(root: &store::nasfs::NasRoot, day: &str) -> store::nasfs::NasPath {
-    root.join(DIR).join(format!("{day}.jsonl.zst"))
+pub fn day_path(dir: &Path, day: &str) -> PathBuf {
+    poolstore::day_path(dir, day, poolstore::JSONL_ZST)
 }
 
 /// An input found for the backtest: its term, its time, and
@@ -244,20 +237,19 @@ impl Input {
         }
     }
 
-    /// Whether it's read from the archive (not a term's file).
-    pub fn archived(&self) -> bool {
+    /// Whether it's read from the inputs' days (not a record's bytes).
+    pub fn kept(&self) -> bool {
         matches!(self.src, Src::Line(..))
     }
 }
 
-/// The archived inputs made from `from` until `to` (unix s), by time, one a time: a frame tried
-/// again after its write passed `nasread`'s deadline may be there twice (the first write landed
-/// after all), and the first read is kept. A line that doesn't read is skipped, said (a damaged
-/// frame: `fcarchive::frames_of`).
-pub fn read(root: &store::nasfs::NasRoot, from: u64, to: u64) -> Vec<Input> {
+/// The inputs in the folder `dir` made from `from` until `to` (unix s), by time, one a time: an
+/// input there twice (an import's frame beside its own: crate::agent::nasimport) is read once. A
+/// line that doesn't read is skipped, said (a damaged frame: `fcarchive::frames_of`).
+pub fn read(dir: &Path, from: u64, to: u64) -> Vec<Input> {
     let mut out = Vec::new();
-    for d in (from / 86_400..=to / 86_400).filter_map(|d| journal::day(d * 86_400)) {
-        let Ok(b) = day_path(root, &d).read() else { continue };
+    for d in poolstore::days_between(from, to) {
+        let Ok(b) = std::fs::read(day_path(dir, &d)) else { continue };
         fcarchive::frames_of(&b, &d, |frame, v| {
             let frame = Arc::new(frame.to_vec());
             for (k, l) in fcarchive::lines(&v).enumerate() {
@@ -274,39 +266,6 @@ pub fn read(root: &store::nasfs::NasRoot, from: u64, to: u64) -> Vec<Input> {
     out.sort_by_key(|i| i.at);
     out.dedup_by_key(|i| i.at);
     out
-}
-
-/// What `prune` did: folders listed (the job's costs, buildstore::costin::meta) and days removed.
-#[derive(Debug, Default)]
-pub struct Pruned {
-    pub listed: u64,
-    pub files_removed: usize,
-}
-
-/// Removes the days before `KEEP_S` back from `now` (`dry_run`: counts them).
-pub fn prune(root: &store::nasfs::NasRoot, now: u64, dry_run: bool) -> Result<Pruned> {
-    let mut rep = Pruned::default();
-    let Some(cut) = journal::day(now.saturating_sub(KEEP_S)) else { return Ok(rep) };
-    let dir = root.join(DIR);
-    let listed = match fcarchive::files(&dir) {
-        Ok(l) => l,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(rep),
-        Err(e) => return Err(e).with_context(|| format!("list {}", dir.display())),
-    };
-    rep.listed += 1;
-    for (name, _) in listed {
-        let Some(day) = name.strip_suffix(".jsonl.zst") else { continue };
-        if !journal::is_day(day) || *day >= *cut.as_str() {
-            continue;
-        }
-        if !dry_run {
-            let p = dir.join(&name);
-            let q = p.clone();
-            nasread::with(&p, move || q.remove_file()).with_context(|| format!("remove {name}"))?;
-        }
-        rep.files_removed += 1;
-    }
-    Ok(rep)
 }
 
 #[cfg(test)]
@@ -349,14 +308,14 @@ mod tests {
         Given { term, at: r.input.now, bytes: r.bytes().unwrap() }
     }
 
-    fn root(d: &tempfile::TempDir) -> store::nasfs::NasRoot {
-        store::nasfs::NasRoot::local_for_test(d.path())
+    fn append(d: &Path, day: &str, z: Vec<u8>) {
+        poolstore::append(&day_path(d, day), &z, false).unwrap();
     }
 
     #[test]
-    fn inputs_are_archived_every_so_often_and_read_back_by_term_and_time() {
+    fn inputs_are_kept_every_so_often_and_read_back_by_term_and_time() {
         let d = tempfile::tempdir().unwrap();
-        let mut b = Batch::new(root(&d));
+        let mut b = Batch::new(d.path().to_path_buf());
         // A forecast a minute for an hour: one input each `EVERY_S`.
         for k in 0..60 {
             b.take(given(7 + k / 30, &rec(NOW + k * 60, 3)));
@@ -365,14 +324,14 @@ mod tests {
         assert!(!b.due(), "neither a window's JSON nor `FLUSH` waited");
         b.flush();
         assert!(b.pending.is_empty() && b.since.is_none());
-        let got = read(&root(&d), NOW, NOW + 3600);
+        let got = read(d.path(), NOW, NOW + 3600);
         let ats: Vec<u64> = got.iter().map(|i| i.at).collect();
         assert_eq!(ats, (0..3600 / EVERY_S).map(|k| NOW + k * EVERY_S).collect::<Vec<_>>());
         assert_eq!(got.iter().map(|i| i.term).collect::<Vec<_>>(), [7, 7, 8, 8]);
-        assert!(got.iter().all(Input::archived));
+        assert!(got.iter().all(Input::kept));
         assert_eq!(got[2].record().unwrap(), rec(NOW + 2 * EVERY_S, 3));
         // The span's edges: from inclusive, to exclusive.
-        assert_eq!(read(&root(&d), NOW + 1, NOW + 2 * EVERY_S).len(), 1);
+        assert_eq!(read(d.path(), NOW + 1, NOW + 2 * EVERY_S).len(), 1);
     }
 
     #[test]
@@ -385,17 +344,17 @@ mod tests {
         for g in &gs {
             assert!(json_len(&g.bytes).unwrap() > 0);
         }
-        fcarchive::append_frame(day_path(&root(&d), &day), frame(&[&gs[0], &gs[1]]).unwrap()).unwrap();
-        fcarchive::append_frame(day_path(&root(&d), &day), frame(&[&given(2, &rec(NOW + 120, 1))]).unwrap()).unwrap();
-        // The second frame again (a retry whose first write landed): read once.
-        fcarchive::append_frame(day_path(&root(&d), &day), frame(&[&given(2, &rec(NOW + 120, 1))]).unwrap()).unwrap();
-        let got = read(&root(&d), NOW, NOW + 600);
+        append(d.path(), &day, frame(&[&gs[0], &gs[1]]).unwrap());
+        append(d.path(), &day, frame(&[&given(2, &rec(NOW + 120, 1))]).unwrap());
+        // The second frame again (an import's beside its own): read once.
+        append(d.path(), &day, frame(&[&given(2, &rec(NOW + 120, 1))]).unwrap());
+        let got = read(d.path(), NOW, NOW + 600);
         assert_eq!(got.len(), 3);
         assert_eq!(got[1].record().unwrap(), big);
         assert_eq!(got[2].term, 2);
-        // A term file's bytes, compressed or not.
+        // A record's bytes, compressed or not.
         let i = Input::of_bytes(0, big.bytes().unwrap()).unwrap();
-        assert_eq!((i.at, i.archived()), (NOW + 60, false));
+        assert_eq!((i.at, i.kept()), (NOW + 60, false));
         assert_eq!(i.record().unwrap(), big);
         assert_eq!(Input::of_bytes(0, rec(NOW, 1).bytes().unwrap()).unwrap().at, NOW);
     }
@@ -403,39 +362,35 @@ mod tests {
     #[test]
     fn a_frame_that_fails_is_kept_and_tried_after_flush() {
         let d = tempfile::tempdir().unwrap();
-        // The archive's folder a file: every append fails.
-        std::fs::create_dir_all(d.path().join("state/coord")).unwrap();
-        std::fs::write(d.path().join(DIR), b"").unwrap();
-        let mut b = Batch::new(root(&d));
+        // The inputs' folder a file: every append fails.
+        let dir = d.path().join(poolstore::INPUTS);
+        std::fs::write(&dir, b"").unwrap();
+        let mut b = Batch::new(dir.clone());
         b.take(given(1, &rec(NOW, 1)));
         b.flush();
         assert_eq!(b.pending.len(), 1);
         assert!(b.failed.is_some() && !b.due(), "not again before FLUSH");
         assert!(b.wait() > Duration::from_secs(EVERY_S));
         // Its folder back: written once due.
-        std::fs::remove_file(d.path().join(DIR)).unwrap();
+        std::fs::remove_file(&dir).unwrap();
         b.flush_after = Duration::ZERO;
         assert!(b.due());
         b.flush();
         assert!(b.pending.is_empty() && b.failed.is_none());
-        assert_eq!(read(&root(&d), NOW, NOW + 1).len(), 1);
+        assert_eq!(read(&dir, NOW, NOW + 1).len(), 1);
     }
 
+    /// Task #1600: every day is kept, in the one form whatever its age: a span long past reads its
+    /// days' inputs as a recent one does.
     #[test]
-    fn days_before_the_backtest_s_span_are_removed() {
+    fn every_day_is_kept_and_read_in_the_one_form() {
         let d = tempfile::tempdir().unwrap();
-        let days = KEEP_S / 86_400;
-        for back in [0, days - 1, days, days + 1, days + 5] {
+        for back in [0, 6, 7, 8, 40] {
             let at = NOW - back * 86_400;
-            let day = journal::day(at).unwrap();
-            fcarchive::append_frame(day_path(&root(&d), &day), frame(&[&given(1, &rec(at, 1))]).unwrap()).unwrap();
+            append(d.path(), &journal::day(at).unwrap(), frame(&[&given(1, &rec(at, 1))]).unwrap());
         }
-        assert_eq!(prune(&root(&d), NOW, true).unwrap().files_removed, 2);
-        assert_eq!(read(&root(&d), 0, NOW + 1).len(), 5, "a dry run removes nothing");
-        assert_eq!(prune(&root(&d), NOW, false).unwrap().files_removed, 2);
-        let left: Vec<u64> = read(&root(&d), 0, NOW + 1).iter().map(|i| (NOW - i.at) / 86_400).collect();
-        assert_eq!(left, [days, days - 1, 0], "the day `KEEP_S` back is kept: a span from then reads it");
-        assert_eq!(prune(&root(&d), NOW, false).unwrap().files_removed, 0);
+        let back: Vec<u64> = read(d.path(), NOW - 41 * 86_400, NOW + 1).iter().map(|i| (NOW - i.at) / 86_400).collect();
+        assert_eq!(back, [40, 8, 7, 6, 0]);
     }
 
     /// Recorded inputs (SCENIC_FORECAST_RECORD: forecast-input.json files, ':' between, in the

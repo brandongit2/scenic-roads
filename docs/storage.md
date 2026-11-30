@@ -25,14 +25,13 @@ layers/<layer>/  root, lo and hi packs, or one bundle (all); basemap/world-<date
 work/          build intermediates, not served
 cache/         what z6 tiles keep for later runs, shared by both Macs: scenic-units/
 state/         build/ (the records, their brief, the lead's declaration),
-               coord/ (the token, the history's archive (a tar a finished day: the history
-               itself is the lead's, on its disk), the forecasts' and forecast inputs' archives),
+               coord/token,
                pool/nas-probe/ (the NAS budget's probe's own folders: it measures the share),
-               live-archive/ (each Mac's live measures, a file a
-               day), backups/;
-               build/term/<E>/ (old forecast inputs the forecast's backtest still reads:
-               docs/coordination.md §9)
+               pool/carried/ (a stopped job's resume logs), backups/
 ```
+
+The pool's own data (the history, the forecasts and their inputs, each Mac's live measures) is not
+in the project folder: it is the pool's store, on the lead's disk (below).
 
 **Immutable, content-named files.**
 - Every built file is `<logical>.<hash16>.<ext>`, never rewritten. A write goes to `<name>.tmp`, is
@@ -144,8 +143,7 @@ folder's, so `std::fs::copy` or plain `cp` fail with "Permission denied".
 lead by HTTP (docs/coordination.md §5.3), which merges them; no step
 writes the records directly once a lead is declared
 (`crate::out::check_writer`); the planet is fetched so too, by the lead's `planet-fetch` job (docs/steps.md
-§1). Other writers: the lead's agent, under `state/` (the records' snapshot and brief, the forecasts' and their
-inputs' archives), each Mac's agent (its live measures' days, `state/live-archive/`), a job stopping at a safe point (its resume
+§1). Other writers: the lead's agent, under `state/` (the records' snapshot and brief), a job stopping at a safe point (its resume
 logs, `state/pool/carried/`, swept by the lead's agent: docs/pool.md §7.2, Resuming), the lead's coordinator's NAS
 probes (`state/pool/nas-probe/`), the first agent to find no token (`state/coord/token`), and the owner's inputs
 folders. The map's server writes nothing on the NAS.
@@ -246,9 +244,8 @@ it stopped. So there is no run to finish: the queue's length is what's left.
 - **The sweeps**, each a pass with its own cursor in the lead's map log folder
   (`agent/maplog/gc-sweeps.json`, `gc::Sweeps`: the folder each walk reached, so a run stopped
   goes on after it), run after the queue's chunks:
-  - **The duties**, once a day: the names to drop (below), the history's and the forecasts'
-    archives, the forecast inputs' old days, and the pending
-    uploads' check (above), last.
+  - **The duties**, once a day: the names to drop (below), and the pending uploads' check
+    (above), last.
   - **The orphan sweep**, a pass every 14 days (`ORPHAN_AGE_S`): it lists,
     a folder at a time, the top folders of what the map and the records name, the removed steps'
     folders, the passes' up to the newest complete one, as the lead's merged records name it in
@@ -300,6 +297,41 @@ it stopped. So there is no run to finish: the queue's length is what's left.
 - Never swept: a pass in progress, the newest pass's files no content name is (its planet), a
   planet waiting for its pass, the rail feeds' zips, the rest of `sources/`, inputs and state. The packed tile stores (`sources/aws-terrarium/`, `sources/pyramids/`), whose
   archives no manifest names, are kept by their own indexes (macs.md, Downloads), never by GC.
+
+**The pool's store** (agentcore::agent::poolstore, task #1600). Everything the pool persists is on
+the lead's disk alone (the Mac mini), in one form each: a file a UTC day, written as it comes and
+kept for good. No older day is packed, pruned or kept elsewhere, and nothing of it is on the NAS.
+
+| What | Where (in the lead's agent folder) | Format |
+| --- | --- | --- |
+| The build's history | `coord/history/<day>.jsonl` | docs/formats.md, The build's history |
+| The lead's forecasts | `coord/forecasts/<day>.jsonl.zst` | docs/formats.md, The forecasts' days |
+| Their inputs | `coord/forecast-inputs/<day>.jsonl.zst` | docs/formats.md, The forecast inputs' days |
+| Each Mac's live measures' days | `live/<host>/<day>.bin.zst` | docs/formats.md, The live days |
+
+- A reader of a span reads its days' files, whatever their age: `scenic forecast-check` (on the
+  lead, or on a copy of its `coord/` with `--store`), `scenic timings publish`, the lead's
+  publishing notes (agentcore::pubtimes). The coordinator holds the history's last week in memory
+  for the build page (docs/pool.md §10).
+- A member's live days are on its own disk until it pushes its samples to the lead (task #1601,
+  planned); the lead's own and those the NAS held are in the lead's `live/`.
+- Growth, from the NAS's copies (21 Nov): the history ~1.5 MB a day, the forecasts 0.15–19 MB, their
+  inputs ~23–30 MB, a Mac's live day ~0.3 MB: under 20 GB a year at the most, against the mini's
+  ~120 GB free. No bound is set: retention is for good, the owner's call (21 Nov).
+- A Mac that led and leads no more keeps the days it wrote on its own disk (never swept as a lead's
+  leftovers: docs/agent-parts.md §9.5).
+- **The NAS's copies moved once** (agentcore::agent::nasimport): the lead's agent, from its start,
+  reads what the NAS held (`state/coord/history-archive/`, `state/coord/forecasts-archive/`,
+  `state/coord/forecasts/`, `state/coord/forecast-inputs/`, `state/build/term/<E>/forecast-input.json`,
+  `state/live-archive/`), each file whole in one read, merges it into the store (a line already
+  there not twice), reads the store back and finds every line of it there (its size, SHA-256 and
+  count kept in `coord/nas-import.json`: docs/formats.md, The NAS's copies' import); only once every file is verified, it removes each by its
+  name, then their folders. A run cut short is taken again whole at the next (an hour on, or the
+  next start); one failure keeps every NAS copy. The lead's history file of before its days
+  (`coord/history.jsonl`) is folded into them as the coordinator starts. Measured 30 Nov on the M1
+  on a copy of the NAS's (539 sources, 933 MB read: 50 history tars, 2 forecasts' month tars and 8
+  days, 9 inputs' days, 352 terms' inputs, 118 live days): 80 s, a peak footprint of 1.2 GB, a
+  store of 840 MB in 225 files; run again on it, the same store to the byte (126 s, 1.1 GB).
 
 **Backups.** Daily, the lead's `backup` job (agentcore::agent::backup) copies `inputs/`, the input
 check's acceptances (`state/inputs/accepted/`) and the map's settings profiles (`profiles.json` in

@@ -41,7 +41,8 @@ Where state lives:
 | Z6 tiles' kept state | NAS: `cache/scenic-units/` | none | nothing |
 | A job's progress (resume logs, scratch) | the Mac running it; a log carried at a safe point also on the NAS (`state/pool/carried/`) | scratch folders | resumed where its next run goes (§7.2, Resuming); the rest redone |
 | The coordinator's state | the lead's disk: `agent/coord/store/` | | opens it (§6.2, §7.5) |
-| The coordinator's token, its history's archive, its contact | NAS: `state/coord/token`, `state/coord/history-archive/`; each Mac's `lead.json` | | uses them |
+| The pool's store (history, forecasts, forecast inputs, live stats) | the lead's disk: `agent/coord/history/`, `forecasts/`, `forecast-inputs/`, `agent/live/` | | keeps it for good (docs/storage.md, The pool's store) |
+| The coordinator's token, its contact | NAS: `state/coord/token`; each Mac's `lead.json` | | uses them |
 | The lead's own (map updates' record, daily jobs' last runs, the map and its log) | the lead's disk | `agent/publishing.json`, `agent/state.json`, `agent/maplog/` | keeps it |
 
 ## 3. What the NAS gives us
@@ -158,7 +159,8 @@ records or its store isn't moved this way and doesn't lead (§4, invariant 5): t
 **The epoch** is the lead's coordinator's store's (docs/coordination.md §4.3), bumped as the store
 opens, so once a process. The records' snapshots are numbered (epoch, seq), their JSON key `term`;
 a lease's job run is named `<epoch>-<n>` (§7.5). The old term folders (`state/build/term/<E>/`)
-are written by no app; their `forecast-input.json` files are still read by the backtest (§7.9).
+are written by no app; their `forecast-input.json` files are moved into the lead's forecast
+inputs once (§7.9).
 There is no app rule: the lead leads whatever app it runs. Records keep keys of steps an app
 doesn't know (`pool::records::Keys::other`), so a downgrade loses nothing it can avoid.
 
@@ -825,26 +827,14 @@ job is given its member's unacknowledged hand-offs of its step (`SCENIC_UNMERGED
   numbers of the "end"/"done" events of the jobs it waited on (per step its targets wait on in the
   forecast's dependencies, the one that finished last). The build page's schedule draws its arrows
   from it.
-- **The history** is the coordinator's file on the lead's disk (`<agent>/coord/history.jsonl`, the
-  last `history::DAYS`, 7, days), held in memory for the page (§10, The page's history); members'
-  notes reach it in their beats. Each day before today is packed by the `gc` job into
-  `state/coord/history-archive/<day>.tar` (merged into what the tar holds, written to a temporary
-  name, read back and renamed), so a lead's disk lost loses only the days not yet packed. A Mac
-  that led and starts as a member packs what its file holds, every day of it (the day it handed the
-  lead over too), under its own member, on a thread of its own, looked at from its start every
-  `FORMER_EVERY` (60 s; a look gone wrong, a tar unreadable, doubles the wait up to an hour,
-  `FORMER_BACKOFF_MAX`, its warning said once while it stands). The file is removed only by a look
-  `former_settle` (10 min) after its pack returned that finds every day's tar holding its lines
-  and the file as packed, and never by the leftovers' sweep (docs/agent-parts.md §9.5):
-  `agent::histarchive::spawn_former`, `Former::look`. Every merge into a day's tar reads the tar
-  again just before its rename and merges again if it changed (`merge_into_tar`, 3 tries), so a
-  writer frozen between its read and its rename (a GC job the memory guard stopped, a lead's
-  laptop asleep) merges in what landed meanwhile. The settle covers the rest: another writer
-  whose read just before its rename came before the pack's rename, its rename landing after (two
-  back-to-back calls; 10 min is twice the agent's longest NAS deadline, the big read's 5 min).
-  Lines dropped all the same are found missing by that look and packed again, as the lead's GC
-  packs its own again at its next run. `scenic
-  timings publish` and the forecast check read the tars and the lead's file.
+- **The history** is the coordinator's day files on the lead's disk
+  (`<agent>/coord/history/<day>.jsonl`, an event appended to the UTC day of its time, never
+  rewritten, kept for good: docs/storage.md, The pool's store); the last `history::DAYS`, 7, days
+  are held in memory for the page (§10, The page's history), and members' notes reach it in their
+  beats. A lead's disk lost loses the history; a Mac that led and starts as a member keeps its days
+  where they are, never swept as leftovers (docs/agent-parts.md §9.5). `scenic timings publish`
+  and the forecast check read the day files (`history::read_span`), on the lead or by
+  `/api/history`.
 - **The contact** (`coordwire::lead`): each Mac's agent keeps its lead's contact (`lead.json`:
   member, host, addresses, token, page), and every other process on the Mac (CLI, map server,
   updater) finds the lead by it with no NAS read. With none, or one naming another member than the
@@ -1429,29 +1419,29 @@ for 30 s; past it the round says "the NAS is mounting (stuck since …)", only N
 loop, beat and control go on. The plan's calls are each within their deadline, its last plan the
 one granted from meanwhile.
 
-### 7.9 The forecasts' archive
+### 7.9 The forecasts' days
 
 Every forecast the lead makes is kept, so its times can be held to what happened
-(`agent::fcarchive`; the record in docs/formats.md, The forecasts' archive):
+(`agent::fcarchive`; the record in docs/formats.md, The forecasts' days):
 
 - **What:** a line per forecast: when it was made and its finish, every target it placed (lane,
   step, target, from and until), and what shaped it: each lane, each Mac's room and conditions,
   each step's time a target, the NAS budget, `forecast::VERSION` (raised whenever a change moves
   the run's times; called its code below) and the app.
-- **Where:** `state/coord/forecasts/<day>.jsonl.zst`, one file a UTC day, appended in batches, each
+- **Where:** the lead's disk, `<agent>/coord/forecasts/<day>.jsonl.zst` (docs/storage.md, The
+  pool's store), one file a UTC day, appended in batches, each
   one zstd frame, by a thread of its own (never the pool's step or the agent's loop: a full queue
   drops the entry, said). A reader skips a frame that doesn't read, so a crossed append costs its
   frames, never the day.
 - **Not twice:** a forecast the same as the last one written (its times in 2-minute buckets,
   `fcarchive::GRAIN`) isn't written.
-- **Kept for good:** the `gc` job packs each day the history's window no longer holds (7 days) into
-  its month's tar, `state/coord/forecasts-archive/<YYYY-MM>.tar`. A day is ~4 MB, up to ~19 MB:
-  1.5–7 GB a year.
+- **Kept for good**, each day its own file, never packed: a day is ~4 MB, up to ~19 MB, 1.5–7 GB
+  a year.
 - **Joined with the history** by step and target: a forecast's target is held to the first job of
   that step and target that ended after the forecast was made; a lane's name is the history's
   worker.
 
-**`scenic forecast-check [--from T] [--to T] [--replay [--split T] [--entries FILE]] [--json] [--root DIR]`**
+**`scenic forecast-check [--from T] [--to T] [--replay [--split T] [--entries FILE]] [--json] [--store DIR]`**
 (`agent::fccheck`, reads only) holds the forecasts made in the span (default the last 7 days) to the
 history's jobs that ended in it. Each (forecast, job) is a sample: its end's error, and, where it
 started after the forecast, its start's and its run's (the end's error is the two summed); error is
@@ -1461,24 +1451,24 @@ and the median and 90th percentile of the absolute error, overall and by horizon
 job pairs started in the forecast's order; the targets forecast done that weren't; and the work a
 forecast placed in its first 6 h against what the pool did then.
 
-**The forecast inputs' archive** (`agent::fcinputs`; docs/formats.md, The forecast inputs' archive):
+**The forecast inputs' days** (`agent::fcinputs`; docs/formats.md, The forecast inputs' days):
 the forecast's whole input (`forecast::Record`, §10), at most one every 15 minutes
 (`fcinputs::EVERY_S`, the shortest horizon reported; a replay costs ~9 s an input), in
-`state/coord/forecast-inputs/<day>.jsonl.zst`, appended once an hour (one frame's long-distance
-matching stores an input mostly as what changed: ~23 MB a day). Kept 7 days (`fcinputs::KEEP_S`).
-Inputs before it are the old terms' `state/build/term/<E>/forecast-input.json` (to 31 Oct).
+the lead's `<agent>/coord/forecast-inputs/<day>.jsonl.zst`, appended once an hour (one frame's
+long-distance matching stores an input mostly as what changed: ~23 MB a day, ~8.5 GB a year),
+kept for good. The old terms' `forecast-input.json` files (to 31 Oct) were moved in once, each
+into the day of its time (`agent::nasimport`).
 
 **The backtest** (`--replay`, `fccheck::backtest`): each input in the span is rerun twice, as the
 code before made it (old) and as the code is (new), each archived and checked as above.
 `forecast::BEFORE_HAS_PATH` is false: the app keeps no path for the code before (codes 9 and 10
 replaced their predecessors' ways), so old is new and the report says so; the code before is then
 measured by an earlier app's replay, whose forecasts `--entries FILE` writes (a JSON line each, as the
-forecasts' archive keeps them: each target placed and the finish, stamped with the app that reran
+forecasts' days keep them: each target placed and the finish, stamped with the app that reran
 them) to set beside this one's. The inputs from `--split` on (default a day before the last) are the
 test set, scored apart from those before (train): what the model was chosen on is never what
-it's scored on. Run it on a copy of `state/coord` and `state/build/term` (`--root`), or on the NAS
-(reads only). A term's file last written over an hour before `--from` holds no input in the span and
-isn't read (`fccheck::inputs`; the hour for the clocks). Where its time went is said on stderr, the report on stdout as before: the
+it's scored on. Run it on the lead (reads only; its own agent's store by default), or on a copy of
+the store's `coord/` (`--store DIR`). Where its time went is said on stderr, the report on stdout as before: the
 history read, the inputs read and the backtest, and inside it the decodes, the inputs made ready,
 the forecasts, their check and the jobs' lengths (`fccheck::Spent`; `spent` in `--json`).
 
@@ -1655,7 +1645,7 @@ stays the lead's: it sends the lead's cached answers where the NAS lacks them.
   targets or a portable step's own job, with its plan's arguments; `tests/grant_rules.rs` keeps the
   rule inside the scheduler.
 
-**Measured, 6–21 Nov** (the lead's `agent/coord/history.jsonl`, its agent log's "the grants
+**Measured, 6–21 Nov** (the lead's history, its agent log's "the grants
 departed" lines, its status, and task #1215):
 
 - `names-todo`: room held for it on the mini at 9.1 GB with 0.1–2.0 GB left, 17 Nov 21–23Z;
@@ -1811,8 +1801,7 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
   target's cost by step, the lanes, what runs now, each Mac's room, the scheduler's state), so
   `Record::forecast` gives the lead's forecast on any Mac. Made with each forecast (at most once a
   minute), zstd-compressed past 2 MiB (~11 MB of JSON, ~0.9 MB compressed); every time and speed
-  made finite before it's written. Handed to the inputs' archive (§7.9); the last ones before it are
-  the old terms' `state/build/term/<E>/forecast-input.json`.
+  made finite before it's written. Kept in the forecast inputs' days on the lead's disk (§7.9).
 - **The build page** is the lead's alone (`coord::memberpage`, task #882), at its own addresses
   (`scenic status`'s "Build page"). A member's port (its broker, or a viewer's) refuses the page,
   its files and its data and asks (`/`, `/job/…`, `/api/swarm`, `/api/history`, `/api/pause`,
@@ -1834,11 +1823,10 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
   its live store, settings and hold, every other call refused.
 - **The page's history** is the coordinator's, in memory (`coord::history`): the week's events
   (`history::KEEP_S`), each without its `data`. Measured on a copy of the lead's file: ~8,300 events
-  a day, ~55 MB in memory for the week; the file read once as the coordinator starts (0.24 s for
-  39 MB), rewritten with the week's lines once it holds twice as many. `/api/history` takes events
-  after a number by binary search. One numbering, the coordinator's, going on across its
-  restarts, so a page keeps its cursor over a lead's restart. Older history is in the NAS's archive
-  (§7.5), which the page doesn't read.
+  a day, ~55 MB in memory for the week; the week's day files read once as the coordinator starts
+  (0.24 s for 39 MB). `/api/history` takes events after a number by binary search. One numbering,
+  the coordinator's, going on across its restarts, so a page keeps its cursor over a lead's
+  restart. Older history is in the lead's older day files (§7.5), which the page doesn't read.
 - **Phase shares**: for each step, its top-level phases' mean share of a run's wall time and of the
   bytes its phases read or wrote, over its last 10 good runs (`timings::SHARES_RUNS`), in the lead's
   status as `phase_shares`. Only the lead holds the build's `coord/timings.jsonl`; its coordinator
@@ -1902,7 +1890,8 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
 - **Live** (`agent::live`): each Mac's own measures over time, in rings on its own disk (`live.bin`,
   never the NAS): a point a second for an hour, every 10 s for a day, a minute for three days,
   every 5 minutes for seven, each point the least, mean and most of its samples; each whole UTC day
-  archived once to `state/live-archive/<host>/<day>.bin.zst` (≤ ~0.8 MB), kept for good. Sampled on
+  kept once on the Mac's own disk, `<agent>/live/<host>/<day>.bin.zst` (≤ ~0.8 MB), for good
+  (docs/storage.md, The pool's store; the lead's holds the NAS's former copies too). Sampled on
   the agent's own threads, never its loop: every second the load, memory (available as the floor
   reads it, compressed, swap, pressure), cores busy (performance and efficiency apart), the build's
   CPU and memory against the rest of the Mac's, disk writes, thermal state and the sampler's own

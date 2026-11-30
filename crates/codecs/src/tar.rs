@@ -1,5 +1,4 @@
-//! Tars (ustar) made and read whole in memory: the history's archived days (pipeline's
-//! agent::histarchive, fcarchive) and a lake-depth tile's grids (pipeline's depth::lakes).
+//! Tars (ustar) made and read whole in memory: a lake-depth tile's grids (terrain's depth::lakes).
 
 use anyhow::{ensure, Context, Result};
 

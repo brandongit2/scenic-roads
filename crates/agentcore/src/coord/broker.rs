@@ -199,7 +199,7 @@ mod tests {
         let (_, evs) = b.history_since(first);
         assert_eq!(evs.iter().map(|e| e.worker.clone().unwrap()).collect::<Vec<_>>(), ["m1-2"]);
         assert_eq!(b.history_since(seq + 50).1.len(), 2, "numbers gone back: all again");
-        assert!(!dir.join("history.jsonl").exists());
+        assert!(!dir.join(crate::agent::poolstore::HISTORY).exists());
         b.c.stop();
     }
 }
