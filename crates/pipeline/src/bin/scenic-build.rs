@@ -4172,7 +4172,7 @@ fn canopy_files(b: [f64; 4]) -> Vec<String> {
 /// it, from the build's records, writing nothing to the NAS: what it keeps goes under <dir>/shared,
 /// and the folder is copied before and after
 /// each of its steps' programs into <dir>/snap (roads::unit::Tools::snap) for
-/// tools/check/same.py. `--cache` holds the canopy
+/// tools/check/same.py; then its base pack, as the step writes it, as <dir>/base-<U>.sect. `--cache` holds the canopy
 /// files (`chm10/`), as the agent's cache does; the step programs are this binary's neighbours.
 /// `--carry`: its scenic results from its last run restored first (a copy of the NAS's), as a
 /// rebuild's are.
@@ -4235,6 +4235,11 @@ fn unit_snap(out: &Out, args: &[String]) -> Result<()> {
         &heritage,
         carry.as_ref(),
     )?;
+    if rep.kept_ways > 0 && rep.owned > 0 {
+        let _p = phase("making the base pack");
+        let lg = Legacy::open(&folder)?;
+        legacy::write_base(&lg, u, &owned_ways(&lg, u), &format!("pass:{date}"), &dir.join(format!("base-{}.sect", u.dash())))?;
+    }
     eprintln!(
         "unit-snap {}: {} of {} ways kept, {} owned, in {:.1?}; snapshots in {}",
         u.slash(),
@@ -4931,6 +4936,19 @@ fn settle_tails(
     Ok(())
 }
 
+/// The ways of a z6 tile folder `lg` that z6 tile `u` owns (its first vertex inside its tile), in
+/// base-pack order (`Legacy::units`).
+fn owned_ways(lg: &Legacy, u: TileId) -> Vec<u32> {
+    let tb = tile_bounds(u.z, u.x, u.y);
+    let ways = lg.ways.ways();
+    let mut by = lg.units();
+    by.remove(&u)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|&i| roads::unit::owns(tb, lg.first_vertex(&ways[i as usize])))
+        .collect()
+}
+
 /// A z6 tile's last part, its folder ready: the grids its packs lacked, its scenic results kept for
 /// its next run, its base pack, road values, road ids and roads' English saved, its folders
 /// removed, and what it cost noted. `how`: where its tail's last steps ran. (What it saves is
@@ -4946,7 +4964,7 @@ fn commit_tile(out: &mut Out, date: &str, b: Built, how: &str) -> Result<()> {
     // (What its folders link to held to its end, after they go: `_linked`.)
     let Built { tile: Tile { u, dir, bdir, rep, carry, piece, t, peak, group, disk, mut sizes, pieces, .. }, _linked } =
         b;
-    use roads::unit::{owns, stage as unit_stage};
+    use roads::unit::stage as unit_stage;
     tile_progress(|a| a.on(&u.slash()));
     let clean = || {
         std::fs::remove_dir_all(&dir).ok();
@@ -5022,20 +5040,13 @@ fn commit_tile(out: &mut Out, date: &str, b: Built, how: &str) -> Result<()> {
     // The owned ways, in base-pack order, with the pass's road values.
     let s = unit_stage("making the base pack");
     let lg = Legacy::open(&dir)?;
-    let tb = tile_bounds(u.z, u.x, u.y);
-    let idx: Vec<u32> = lg
-        .units()
-        .remove(&u)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|&i| owns(tb, lg.first_vertex(&lg.ways.ways()[i as usize])))
-        .collect();
-    let built = format!("pass:{date}");
-    let bs = legacy::base_sections(&lg, u, &idx, &built);
+    let idx = owned_ways(&lg, u);
+    let base = format!("base/{}", u.dash());
+    let local = out.scratch_file(&format!("{base}.sect"));
+    legacy::write_base(&lg, u, &idx, &format!("pass:{date}"), &local)?;
     s.end();
     let s = unit_stage("writing the base pack");
-    let secs: Vec<(&str, &[u8])> = bs.sections.iter().map(|(n, v)| (*n, v.as_slice())).collect();
-    put_sect_later(out, &format!("base/{}", u.dash()), bs.meta, &secs)?;
+    out.put_file_later(&base, "sect", &local)?;
     s.end();
     // (The pass's road values read from the NAS; the z6 tile's written back.)
     let s = unit_stage("making and writing road values");

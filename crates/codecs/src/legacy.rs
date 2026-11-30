@@ -239,3 +239,14 @@ pub fn base_sections(lg: &Legacy, unit: TileId, idx: &[u32], built: &str) -> Bas
     }
     BaseSections { meta, sections }
 }
+
+/// Writes a z6 tile's base pack (`base_sections`) at `path`, a sectioned file (store::sect).
+pub fn write_base(lg: &Legacy, unit: TileId, idx: &[u32], built: &str, path: &Path) -> Result<()> {
+    let bs = base_sections(lg, unit, idx, built);
+    let mut w = store::sect::SectWriter::create(path, bs.meta)?;
+    for (n, bytes) in &bs.sections {
+        w.add(n, bytes)?;
+    }
+    w.finish()?;
+    Ok(())
+}
