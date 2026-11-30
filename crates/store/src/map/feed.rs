@@ -143,9 +143,14 @@ impl Feed {
     }
 
     /// The answer to a client at `since` (`client` its id, its cursor noted as heard at `now`,
-    /// seconds since 1970): never waits (the route's long poll asks again when `gen` moves).
+    /// seconds since 1970): never waits (the route's long poll asks again when `gen` moves). The
+    /// cursors unheard `gc::CURSOR_TTL_S` are forgotten first: they hold nothing (GC passes them
+    /// over) and a mirror's is answered a reset as one never heard is, so a client gone for good
+    /// (a map server no longer run, a Mac out of the pool) leaves no cursor behind, the lead's
+    /// status (its adoptions) and the log's snapshot alike.
     pub fn changes(&self, since: u64, client: Option<&str>, now: u64) -> Changes {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cursors.retain(|_, k| now.saturating_sub(k.heard) < super::gc::CURSOR_TTL_S);
         g.asked = g.asked.max(since);
         let Some(head) = g.map.as_ref().map(|m| m.seq) else { return Changes::NotReady };
         let mut unheld = false;
@@ -318,5 +323,25 @@ mod tests {
         // The snapshot is the map.
         let (seq, b) = f.snapshot().unwrap().unwrap();
         assert_eq!((seq, Snapshot::decode(&b).unwrap().0), (5, m));
+    }
+
+    /// Task #1605: a cursor unheard `CURSOR_TTL_S` (a map server no longer run, a Mac out of the
+    /// pool) is forgotten at the next client's ask, whoever's; within it, kept. Asking again, it is
+    /// heard anew.
+    #[test]
+    fn a_cursor_unheard_the_ttl_is_forgotten() {
+        let f = Feed::new();
+        f.start(Arc::new(chain(1).0), 1, &[], BTreeMap::new());
+        let ttl = super::super::gc::CURSOR_TTL_S;
+        f.changes(1, Some("server/m4"), 100);
+        f.changes(1, Some("server/m6"), 100);
+        f.changes(1, Some("server/m6"), 100 + ttl - 1);
+        f.changes(1, Some("mirror/m6"), 100 + ttl - 1);
+        assert_eq!(f.cursors().len(), 3, "within the TTL: kept");
+        f.changes(1, None, 100 + ttl);
+        assert_eq!(f.cursors().keys().map(String::as_str).collect::<Vec<_>>(), ["mirror/m6", "server/m6"]);
+        f.changes(1, Some("server/m4"), 100 + ttl + 5);
+        let heard = 100 + ttl + 5;
+        assert_eq!(f.cursors()["server/m4"], Cursor { seq: 1, heard, at: heard, ..Default::default() });
     }
 }

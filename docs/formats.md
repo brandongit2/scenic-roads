@@ -734,8 +734,10 @@ keeps files longer and never frees one early; one first heard since is gone unti
 | the lead's agent (the plan, the status, the build page's views) | none: in process | no: it reads names, not files |
 
 A cursor holds, from GC, every file the maps since its `seq` name. One unheard for 6 hours
-(`store::map::gc::CURSOR_TTL_S`) holds nothing: a laptop's map server runs on demand and quits 30
-minutes after its last use, its cursors left where they were. A mirror's cursor is also answered a
+(`store::map::gc::CURSOR_TTL_S`) holds nothing and is forgotten at the next client's ask
+(`Feed::changes`), from the status's adoptions and the snapshot too: a laptop's map server runs on
+demand and quits 30 minutes after its last use, and a Mac out of the pool asks no more; asking
+again, it is heard anew. A mirror's cursor is also answered a
 reset whenever the lead didn't hold it (never heard, unheard that long, or held at one `seq` behind
 the head that long), since a file it would copy may be gone (docs/macs.md, Mirror). The browser
 pages are not clients: a page holds logical names and versions and asks its Mac's server, which

@@ -16011,6 +16011,10 @@ mod tests {
         assert_eq!(of(crate::pubtimes::ADOPT), [("m1", 811, 105), ("m4", 812, 110)]);
         assert_eq!(of(crate::pubtimes::MIRROR_START), [("m1", 812, 121)]);
         assert_eq!(of(crate::pubtimes::MIRROR_END), [("m1", 812, 150)]);
+        // (Task #1605: m1's server unheard the cursors' TTL, its Mac out of the pool: it drops
+        // out at the next ask, m4's still asking.)
+        feed.changes(812, Some("server/m4"), 120 + store::map::gc::CURSOR_TTL_S);
+        assert_eq!(adopted(&feed.cursors()).keys().map(String::as_str).collect::<Vec<_>>(), ["m4"]);
     }
 
     /// A forecast made now: the build done (nothing left to build), or not.
