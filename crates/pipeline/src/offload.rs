@@ -86,10 +86,12 @@ pub fn run_task(
         elevation: None,
         declared: None,
     };
-    roads::unit::take_peak();
+    // (Its memory, the most its process and its steps' programs held together: their footprints,
+    // as the agent's memory guard measures a job, jobrt::sys::group_peak.)
+    jobrt::sys::reset_group_peak();
     let t = std::time::Instant::now();
     roads::unit::run_tail(&runs, &dir.join("u"), &tools)?;
-    let (secs, peak_mb) = (t.elapsed().as_secs_f64(), roads::unit::take_peak() >> 20);
+    let (secs, peak_mb) = (t.elapsed().as_secs_f64(), jobrt::sys::group_peak() >> 20);
     roads::unit::on_stage(None);
     jobrt::jobs::stage(steps - 1, steps, "steps (sending what they wrote)");
     let had: std::collections::BTreeSet<&str> = inputs.iter().map(|(p, _)| p.as_str()).collect();
@@ -219,6 +221,68 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("kept.bin")).unwrap(), b"as it was");
         assert!(!dir.join("gone.bin").exists());
         assert!(!t.root.exists(), "the task's folder goes");
+    }
+
+    /// Task #1607 (30 Nov, live): a task's peak memory is its processes' footprints together, as the
+    /// agent's memory guard measures a job: a step's program mapping a large file and reading it
+    /// through (unit's elevation program over 27 GB of staged packs, 12.3 GB resident, 1.0 GB its
+    /// footprint) adds none of the file's pages to it; one holding memory of its own adds that.
+    #[test]
+    fn a_tasks_peak_counts_its_programs_memory_not_the_files_they_map() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (c, port) =
+            agentcore::coord::start_on_test_port(crate::agent::theplan::the_plan(), &d.path().join("coord"), "m4", "");
+        let dir = d.path().join("unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        // (A file of 1 GB, written: its pages the file's, not zeros the system makes up.)
+        let big = d.path().join("big.bin");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&big).unwrap());
+        for _ in 0..1024 {
+            std::io::Write::write_all(&mut f, &[7u8; 1 << 20]).unwrap();
+        }
+        drop(f);
+        // (Each held a second and a half: the group's footprint is sampled four times a second.)
+        let bin = d.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let py = |name: &str, code: &str| {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\nexec /usr/bin/python3 -c '{code}' \"$@\"\n")).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        py("maps", "import mmap, sys, time\nf = open(sys.argv[1], \"rb\")\nm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)\nn = sum(m[i] for i in range(0, len(m), 4096))\nassert n == 7 * (len(m) // 4096)\ntime.sleep(1.5)");
+        py("holds", "import time\nb = bytearray(300 << 20)\nb[::4096] = b\"x\" * len(b[::4096])\ntime.sleep(1.5)");
+        let run = |what: &str, args: Vec<String>| Run {
+            what: what.into(),
+            prog: what.into(),
+            args,
+            env: vec![],
+            reads: vec![],
+        };
+        let runs = vec![run("maps", vec![big.to_string_lossy().into_owned()]), run("holds", vec![])];
+        let url = format!("http://127.0.0.1:{port}");
+        let o = Offload::for_test(
+            Client::at(vec![url.clone()], c.job_token.clone(), "job"),
+            1,
+            "v",
+            d.path().join("tasks"),
+            LEASE_WAIT,
+            Waiting::ByPace,
+            store::clock::real(),
+        );
+        o.offer(TileId::parse("6/1/1").unwrap(), &dir, None, &runs).unwrap();
+        let m1 = Client::at(vec![url], c.contact.token.clone(), "m1");
+        let ask = agentcore::coord::Ask {
+            kind: "native".into(),
+            can: vec!["unit".into(), "tail".into()],
+            mem_mb: 4096,
+            ..Default::default()
+        };
+        let g = m1.ask(&ask).unwrap().unwrap();
+        let agentcore::coord::Granted::Task { task, .. } = g.work else { panic!("not a task") };
+        let r = run_task(&m1, g.lease, &task, &d.path().join("m1"), &bin, None).unwrap();
+        let peak_mb = r["peak_mb"].as_u64().unwrap();
+        assert!(peak_mb >= 280, "the memory a program holds is counted: {peak_mb} MB");
+        assert!(peak_mb < 900, "the file a program maps isn't: {peak_mb} MB");
     }
 
     #[test]

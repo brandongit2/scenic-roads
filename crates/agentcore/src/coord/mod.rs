@@ -265,8 +265,9 @@ fn is_zero64(v: &u64) -> bool {
 
 /// The way a step runs now, as far as its memory and time go (crate::agent::steps::cost_version:
 /// a hash of the code versions its outputs are keyed by): a cost or floor measured another way
-/// says nothing of what a run takes now. Ways are equal or not, never ordered. A task's kind, a
-/// step that declares no versions, or a step the table doesn't know: 0.
+/// says nothing of what a run takes now. Ways are equal or not, never ordered. A task's kind: its
+/// offering step's way and its own memory version's. A step that declares no versions, or a name
+/// the table doesn't know: 0.
 #[cfg(test)]
 pub fn cost_version(step: &str) -> u32 {
     crate::agent::seam::for_tests().cost_version(step)
@@ -2300,6 +2301,7 @@ impl Coordinator {
                 fail_hold: Default::default(),
                 workers: BTreeMap::new(),
                 step_rooms: BTreeMap::new(),
+                sustained_rooms: BTreeMap::new(),
                 costs,
                 floors,
                 disks,
@@ -6066,8 +6068,10 @@ fn route(
                             d.worker
                         );
                     }
-                    // What its z6 tile's task takes, for the next time it's offered.
+                    // What its z6 tile's task takes, for the next time it's offered: of the way its
+                    // kind runs now (`cost_version`).
                     if let Some(u) = &unit {
+                        let v = s.the_plan.cost_version(&kind);
                         s.costs.insert(
                             task_cost_key(&kind, u),
                             Cost {
@@ -6075,7 +6079,7 @@ fn route(
                                 secs: d.secs as u64,
                                 worker: Some(d.worker.clone()),
                                 job: Some(l.job()),
-                                v: 0,
+                                v,
                                 ..Default::default()
                             },
                         );
@@ -6151,7 +6155,12 @@ fn route(
                         if let Some(u) =
                             s.tasks.by_id.get(&id).and_then(|t| t.spec["unit"].as_str().map(str::to_string))
                         {
+                            // (A cost of another way of its kind says nothing of it: replaced.)
+                            let v = s.the_plan.cost_version(&kind);
                             let c = s.costs.entry(task_cost_key(&kind, &u)).or_default();
+                            if c.v != v {
+                                *c = Cost { v, ..Default::default() };
+                            }
                             c.peak_mb = c.peak_mb.max(peak + peak / 4);
                             s.needs_rev += 1;
                             s.save_costs();
@@ -6415,14 +6424,18 @@ fn route(
         "/task/offer" => {
             let mut o: task::Offer = serde_json::from_slice(body)?;
             let s = shared.lock().unwrap();
-            // What its z6 tile's task took last time (a worker's measure, with some room), in place of
-            // the job's figure; else what its kind's measured runs say of it (crate::needs: its
-            // neighbours', a fit, its kind's 90th percentile; task #979), never under the job's
-            // figure (a bldtile task's its files). A kind never measured: the job's figure, and a
-            // worker running out of memory says what it took (`fail_how`).
+            // What its z6 tile's task took last time, the way its kind runs now (`cost_version`; a
+            // worker's measure, with some room), in place of the job's figure; else what its kind's
+            // measured runs say of it (crate::needs: its neighbours', a fit, its kind's 90th
+            // percentile; task #979), never under the job's figure (a bldtile task's its files). A
+            // kind never measured: the job's figure, and a worker running out of memory says what
+            // it took (`fail_how`).
             let unit = o.spec["unit"].as_str().map(str::to_string);
-            if let Some(c) =
-                unit.as_ref().and_then(|u| s.costs.get(&task_cost_key(&o.kind, u))).filter(|c| c.peak_mb > 0)
+            let v = s.the_plan.cost_version(&o.kind);
+            if let Some(c) = unit
+                .as_ref()
+                .and_then(|u| s.costs.get(&task_cost_key(&o.kind, u)))
+                .filter(|c| c.peak_mb > 0 && c.v == v)
             {
                 o.mem_mb = c.peak_mb + c.peak_mb / 10;
             } else if let Some(u) = &unit {
@@ -9702,9 +9715,20 @@ mod tests {
     /// step with no run of the way it runs now is a cold start (crate::needs::From::Table), not
     /// sized by its guess as if measured: it goes alone to a Mac holding no job, though its
     /// provisional need fits none and no floor of its says anything, one job of its step in the
-    /// pool at a time; never beside a job, nor a second cold start on that Mac.
+    /// pool at a time; never beside a job, nor a second cold start on that Mac. Task #1607 (30 Nov,
+    /// live): the same where the Macs' limit (31 GB, the mini's) holds the guess but their sustained
+    /// room (5.4 GB, its `Capacity::best`) doesn't: a guess is weighed against what they sustain.
     #[test]
     fn a_guess_first_steps_cold_start_past_every_mac_goes_alone_to_an_idle_mac() {
+        let best = |mem_mb: u64| crate::agent::forecast::MacRoom { mem_mb, cores: 8 };
+        for (limit_mb, best) in [(16_000, None), (31_744, Some(best(5_444)))] {
+            guess_past_every_mac_goes_alone(limit_mb, best);
+        }
+    }
+
+    /// `a_guess_first_steps_cold_start_past_every_mac_goes_alone_to_an_idle_mac` on Macs of
+    /// capacity limit `limit_mb` and sustained best `best`.
+    fn guess_past_every_mac_goes_alone(limit_mb: u64, best: Option<crate::agent::forecast::MacRoom>) {
         let (_d, c, m1, _clock) = every((0, 0));
         let m2 = client::Client::at(m1.urls(), c.contact.token.clone(), "m2");
         let old = cost_version("unit").wrapping_add(1);
@@ -9729,10 +9753,11 @@ mod tests {
             assert_eq!(s.cold_floor("unit", "6/18/23"), None, "no floor of its says anything");
             assert!(s.provisional("unit", &t).is_some_and(|m| m.mem_mb > 16_000), "past every Mac");
         }
-        // (Each Mac holds 16 GB for jobs at its best (its capacity's limit, `Sched::step_room`).)
+        // (Each Mac holds `limit_mb` for jobs at its best (its capacity's limit, `Sched::step_room`)
+        // and sustains `best` (`Sched::sustained_room`).)
         let idle = |w: &str, want: usize| {
             let a = every_ask(w, "unit", 3_600, 100_000);
-            let cap = a.cap.clone().map(|c| Capacity { limit_mb: 16_000, ..c });
+            let cap = a.cap.clone().map(|c| Capacity { limit_mb, best, ..c });
             Ask { want, can: vec!["unit".into(), "lo".into()], cap, ..a }
         };
         // (m2 holds a job of another step: no cold start past its room beside it, the job's cores
@@ -9750,8 +9775,8 @@ mod tests {
         assert!(granted(&m2, &unit_only("m2")).is_empty(), "one cold start of its step in the pool at a time");
         assert!(granted(&m1, &unit_only("m1")).is_empty(), "nor a second on its Mac");
         assert!(c.shared.lock().unwrap().measured("unit", "6/18/24").is_none(), "no run of the way it runs now");
-        // (Its first run of the way it runs now, 3 GB: 6/18/24's guess past every Mac's room is still
-        // no measure, so it too goes alone to an idle Mac, one at a time.)
+        // (Its first run of the way it runs now, 3 GB: 6/18/24's guess past what every Mac sustains
+        // is still no measure, so it too goes alone to an idle Mac, one at a time.)
         m1.give_back(g.lease, "the test").unwrap();
         c.add_costs_by(
             &[(
@@ -13661,13 +13686,15 @@ mod tests {
         let (_d, c, w, _clock) = every((0, 0));
         offered(&c);
         let why = |c: &Coordinator| c.refusals().get("m1").cloned().unwrap_or_default();
-        // Without the copies: refused, the disk short by 19.2 GB.
+        // Without the copies: refused, the disk short by 19.2 GB; the other target past it too (task
+        // #1607).
         assert!(w.ask(&copies_ask(&["pack"], 30_000, 0, 30 << 10, 1)).unwrap().is_none());
         assert!(
             why(&c).starts_with("pack 6/1/1 needs ")
-                && why(&c).ends_with(
-                    "of memory and 35.2 GB of disk: disk short by 19.2 GB (46 GB free · 16 GB for jobs (30 GB room target))"
-                ),
+                && why(&c).contains(
+                    "of memory and 35.2 GB of disk: disk short by 19.2 GB (46 GB free · 16 GB for jobs (30 GB room target)); also refused for their room: pack 6/1/2 ("
+                )
+                && why(&c).ends_with("of memory and 35.2 GB of disk: past the disk left)"),
             "{}",
             why(&c)
         );
@@ -13742,6 +13769,49 @@ mod tests {
         // 5 GB: within them.
         measured_offer(&c, "pack", &[("6/1/4", Some((4000, 5 << 10, 2000)))]);
         assert_eq!(all_granted(&w, &next()), [vec!["6/1/4".to_string()]], "{}", why(&c));
+    }
+
+    /// Task #1607 (30 Nov, live): the refusal names every step refused for its room, not the first
+    /// alone: names-todo's planned job past the room left, then unit's two z6 tiles past it too, both
+    /// said (the status had named names-todo alone, so nothing said why unit waited).
+    #[test]
+    fn a_refusal_names_every_step_refused_for_its_room() {
+        let (_d, c, w, _clock) = every((0, 0));
+        let cost = |step: &str, peak_mb: u64| Cost {
+            peak_mb,
+            secs: 900,
+            v: cost_version(step),
+            sizes: [("threads".to_string(), 1)].into(),
+            ..Default::default()
+        };
+        let units = ["6/18/23", "6/18/24"];
+        let mut costs = vec![(cost_key("names-todo", "names-todo"), cost("names-todo", 9_300))];
+        costs.extend(units.iter().map(|t| (cost_key("unit", t), cost("unit", 12_000))));
+        c.add_costs_by(&costs, "m4");
+        let key = "k names-todo";
+        c.offer(
+            "p",
+            vec![
+                Offer {
+                    step: "names-todo".into(),
+                    targets: vec![("names-todo".into(), key.into(), 0)],
+                    job: Some(format!("names-todo {key}")),
+                    args: Vec::new(),
+                },
+                Offer {
+                    step: "unit".into(),
+                    targets: units.iter().map(|t| (t.to_string(), format!("k {t}"), 2058 << 20)).collect(),
+                    job: None,
+                    args: Vec::new(),
+                },
+            ],
+        );
+        let a = Ask { can: vec!["names-todo".into(), "unit".into()], ..every_ask("m1", "unit", 5_000, 100_000) };
+        assert!(granted(&w, &a).is_empty());
+        let why = c.refusals().get("m1").cloned().unwrap_or_default();
+        assert!(why.starts_with("names-todo names-todo needs 9.1 GB of memory"), "{why}");
+        assert!(why.contains("; also refused for their room: unit 6/18/23, 6/18/24 (up to "), "{why}");
+        assert!(why.contains("of memory and 0.0 GB of disk: past the memory left)"), "{why}");
     }
 
     /// Task #1170 review: a target free to take but refused for no measure of its past the room (a

@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::io;
-use std::process::{Child, Command, ExitStatus};
+use std::process::Command;
 
 /// The app version of the programs in `bin` (`…/app/<version>/`), or "development".
 pub fn app_version(bin: &std::path::Path) -> String {
@@ -301,34 +301,6 @@ pub fn on_terminate(handler: extern "C" fn(i32)) {
     let _ = handler;
 }
 
-/// Waits for `child` to end; its exit status and the most memory (resident, bytes) it or any
-/// program it started took.
-pub fn wait_with_peak(child: Child) -> io::Result<(ExitStatus, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        let pid = child.id() as libc::pid_t;
-        let (mut status, mut ru): (libc::c_int, libc::rusage) = (0, unsafe { std::mem::zeroed() });
-        loop {
-            // SAFETY: wait4 on our own child, into values we own.
-            if unsafe { libc::wait4(pid, &mut status, 0, &mut ru) } == pid {
-                break;
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(e);
-            }
-        }
-        // (Bytes on macOS.)
-        Ok((ExitStatus::from_raw(status), ru.ru_maxrss as u64))
-    }
-    #[cfg(not(unix))]
-    {
-        let mut child = child;
-        Ok((child.wait()?, 0))
-    }
-}
-
 /// Raises this process's open-files limit (macOS starts a LaunchAgent at 256) to its hard limit,
 /// at most 10,240: the coordinator holds a socket per connection.
 pub fn raise_open_files() {
@@ -368,17 +340,10 @@ pub fn symlink(src: &std::path::Path, dst: &std::path::Path) -> io::Result<()> {
 }
 
 /// This process's physical footprint now (bytes): what the system charges it, its compressed and
-/// swapped memory included (macOS: `proc_pid_rusage`'s `ri_phys_footprint`); elsewhere, its
-/// resident peak. None when it can't be read.
+/// swapped memory included (`proc_pid_rusage`'s `ri_phys_footprint`, `rusage`). None when it can't
+/// be read (off macOS): never its resident size, which counts the files it maps.
 pub fn footprint() -> Option<u64> {
-    #[cfg(target_os = "macos")]
-    {
-        rusage(std::process::id() as i32).map(|r| r.footprint)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some(peak_rss()).filter(|v| *v > 0)
-    }
+    rusage(std::process::id() as i32).map(|r| r.footprint)
 }
 
 /// What a process has used and retired so far, as macOS counts it (`proc_pid_rusage`,
@@ -627,8 +592,10 @@ pub fn footprint_guard(what: &'static str, max_mb: u64) {
 
 /// The most memory this process and its finished children have held at once (bytes): getrusage's
 /// maximum resident sizes, the larger (macOS gives them in bytes); 0 where there's no such call.
-/// (A child's own, not theirs together: programs running at once, a pool's workers, are summed by
-/// `group_peak` alone.)
+/// A log line's figure alone, said as "peak resident": it counts the pages of the files a process
+/// maps, which the system can drop at will (task #1607: 12.3 GB for a z6 tile's elevation program
+/// reading 27 GB of packs, whose footprint was 1.0 GB), so no measure of what a job needs is
+/// taken from it (`group_peak` is).
 pub fn peak_rss() -> u64 {
     #[cfg(unix)]
     {
@@ -1275,13 +1242,15 @@ pub fn reset_group_peak() {
     }
 }
 
-/// The most memory the job's processes held together since `reset_group_peak` (bytes): sampled, so
-/// a program shorter than a quarter of a second may go unseen; `peak_rss` where the group can't be
-/// sampled (or before the first reset).
+/// The most memory the job's processes held together since `reset_group_peak` (bytes): their
+/// footprints summed, sampled, so a program shorter than a quarter of a second may go unseen.
+/// Panics where the group isn't sampled (before the first reset, or its footprint unreadable): a
+/// cost line has no other figure to take (a resident size counts the files mapped, `peak_rss`).
 pub fn group_peak() -> u64 {
-    if SAMPLED.get() != Some(&true) {
-        return peak_rss();
-    }
+    assert!(
+        SAMPLED.get() == Some(&true),
+        "group_peak: the job's processes' footprint isn't sampled (no reset_group_peak before, or it can't be read here)"
+    );
     let now = group_footprint().unwrap_or(0);
     GROUP_PEAK.lock().map_or(now, |g| g.1.max(now))
 }

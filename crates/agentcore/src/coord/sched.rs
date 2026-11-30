@@ -210,6 +210,9 @@ pub struct Sched {
     /// Each step's Macs' most memory for jobs at their best (`set_step_rooms`, MB): what a measured
     /// target's spread is bounded by.
     pub step_rooms: BTreeMap<String, u64>,
+    /// Each step's Macs' most memory for jobs they sustain (`set_step_rooms`, MB): what a guess is
+    /// weighed against (crate::needs::Book::mem_within).
+    pub sustained_rooms: BTreeMap<String, u64>,
     pub costs: BTreeMap<String, Cost>,
     /// What a target takes at least (by cost key: crate::agent::memguard::Floor), as a run that
     /// didn't measure it saw it hold: its predicted memory is never below it. A measure of the
@@ -392,9 +395,10 @@ pub struct LeaseKept {
 }
 
 /// `Sched::measured_of`'s targets' measures: step → target → each threads asked (None: its own
-/// start's) and its step's room (`Sched::step_room`), and `Sched::measures`. (Looked in for every
-/// target an ask weighs, never walked: roadcore::fx.)
-pub type Measures = FxMap<String, FxMap<String, Vec<((Option<u32>, Option<u64>), (u64, Option<Measured>))>>>;
+/// start's) and its step's rooms (`Sched::step_room`, `Sched::sustained_room`), and
+/// `Sched::measures`. (Looked in for every target an ask weighs, never walked: roadcore::fx.)
+pub type Measures =
+    FxMap<String, FxMap<String, Vec<((Option<u32>, Option<u64>, Option<u64>), (u64, Option<Measured>))>>>;
 
 /// The NAS budget's weights for one placement (`Shared::nas_room`): the limits and one Book (its
 /// steps' NAS bytes per unit kept with its models: crate::needs::model).
@@ -752,16 +756,18 @@ impl Copies {
 
 /// What became of the targets of the offers an ask was granted none of (`Sched::refused`, task
 /// #1170): how many were held by jobs, done, or kept from its worker after it failed them
-/// (`backoff`), the first of the rest whose measure is past the room left: its step, its target and
-/// its measure (its step's disk floor and its shared cache's fill among it); and how many of the
-/// rest before it weren't past it (`other`: unmeasured, or held back by the NAS budget or placement).
+/// (`backoff`), each of the rest whose measure is past the room left, in the offers' order: its
+/// step, its target and its measure (its step's disk floor and its shared cache's fill among it;
+/// task #1607: every one, not the first alone, so a step refused after another is named too); and
+/// how many of the rest weren't past it (`other`: unmeasured, or held back by the NAS budget or
+/// placement).
 #[derive(Default)]
 struct Refused {
     held: usize,
     done: usize,
     backoff: usize,
     other: usize,
-    blocked: Option<(String, String, Measured)>,
+    blocked: Vec<(String, String, Measured)>,
     /// The steps braked on its Mac (`Sched::braked`), in words (`brake_words`).
     braked: Vec<String>,
 }
@@ -771,9 +777,10 @@ impl Refused {
     /// when its disk is past the room left `room` (`Held::disk_mb`) and its memory fits its Mac's
     /// `whole_mb` once its jobs end (as `Backfill::held` weighs it: short of memory now beside them,
     /// it's held for once the disk is freed, `room_wait`) and within `reach`, the most its Mac's
-    /// disk can give (`disk_reach`); None when it would never fit there, or none is blocked.
+    /// disk can give (`disk_reach`); None when it would never fit there, or none is blocked. The
+    /// first blocked target's (`blocked`), the one room is held for.
     fn disk_alone(&self, room: &Ask, copies: u64, reach: u64, whole_mb: u64) -> Option<u64> {
-        let (_, _, m) = self.blocked.as_ref()?;
+        let (_, _, m) = self.blocked.first()?;
         let need = m.disk_mb.saturating_sub(copies);
         (room.disk_mb.is_some_and(|d| m.disk_mb > d + copies) && need <= reach && m.mem_mb <= whole_mb).then_some(need)
     }
@@ -781,14 +788,14 @@ impl Refused {
     /// The disk the blocked target needs past `reach` (MB), when it does: no cache is freed for it
     /// (`disk_alone`).
     fn past_reach(&self, copies: u64, reach: u64) -> Option<u64> {
-        let (_, _, m) = self.blocked.as_ref()?;
+        let (_, _, m) = self.blocked.first()?;
         Some(m.disk_mb.saturating_sub(copies)).filter(|&n| n > reach)
     }
 
     /// The room rule's refusal in words, of `a` and the room left `room` (its disk with the whole
-    /// copies counted for the blocked target, `copies` of it): the target refused for its room, what
-    /// it needs and what its Mac is short of, each by how much; then what became of the other
-    /// targets offered.
+    /// copies counted for the first blocked target, `copies` of it): the first target refused for
+    /// its room, what it needs and what its Mac is short of, each by how much; then every other
+    /// refused for its room, by step (`also_words`); then what became of the other targets offered.
     fn words(&self, a: &Ask, room: &Ask, copies: u64) -> String {
         let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
         // (Done, its hand-off merged after the records the plan offering it read: `Sched::done`.)
@@ -819,7 +826,7 @@ impl Refused {
                 None => format!("{} left{copies}", gb(d)),
             }
         };
-        let Some((step, target, m)) = &self.blocked else {
+        let Some((step, target, m)) = self.blocked.first() else {
             let what = if self.other == 0 { "is free to take" } else { "is taken" };
             return format!("nothing offered {what}: {}", others.join(", "));
         };
@@ -836,7 +843,66 @@ impl Refused {
         } else {
             format!("; of the other targets offered, {}", others.join(", "))
         };
-        format!("{job} needs {} of memory and {} of disk: {}{rest}", gb(m.mem_mb), gb(m.disk_mb), short.join("; "))
+        format!(
+            "{job} needs {} of memory and {} of disk: {}{}{rest}",
+            gb(m.mem_mb),
+            gb(m.disk_mb),
+            short.join("; "),
+            self.also_words(room)
+        )
+    }
+
+    /// The targets refused for their room past the first (`blocked`), in words: by step in the
+    /// offers' order, its targets (the first `SHOWN`, then how many more), the most memory and disk
+    /// one needs and what of the room left it is past: "; also refused for their room: unit
+    /// 6/18/23, 6/18/24 (up to 12.0 GB of memory and 1.0 GB of disk: past the memory left)".
+    fn also_words(&self, room: &Ask) -> String {
+        const SHOWN: usize = 6;
+        let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
+        let mut steps: Vec<(&str, Vec<&str>, u64, u64)> = Vec::new();
+        for (step, target, m) in self.blocked.iter().skip(1) {
+            let i = match steps.iter().position(|s| s.0 == step) {
+                Some(i) => i,
+                None => {
+                    steps.push((step, Vec::new(), 0, 0));
+                    steps.len() - 1
+                }
+            };
+            let e = &mut steps[i];
+            if !target.is_empty() {
+                e.1.push(target);
+            }
+            (e.2, e.3) = (e.2.max(m.mem_mb), e.3.max(m.disk_mb));
+        }
+        if steps.is_empty() {
+            return String::new();
+        }
+        let each: Vec<String> = steps
+            .iter()
+            .map(|(step, ts, mem, disk)| {
+                let more = if ts.len() > SHOWN { format!(" and {} more", ts.len() - SHOWN) } else { String::new() };
+                let named = if ts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}{more}", ts[..ts.len().min(SHOWN)].join(", "))
+                };
+                let mut past = Vec::new();
+                if *mem > room.mem_mb {
+                    past.push("the memory left");
+                }
+                if room.disk_mb.is_some_and(|d| *disk > d) {
+                    past.push("the disk left");
+                }
+                let up_to = if ts.len() > 1 { "up to " } else { "" };
+                format!(
+                    "{step}{named} ({up_to}{} of memory and {} of disk: past {})",
+                    gb(*mem),
+                    gb(*disk),
+                    past.join(" and ")
+                )
+            })
+            .collect();
+        format!("; also refused for their room: {}", each.join("; "))
     }
 }
 
@@ -1257,8 +1323,8 @@ impl Sched {
     /// docs/pool.md §7.1). A measured target's spread is bounded by its step's room (`step_room`).
     fn measures(&self, step: &str, target: &str, threads: Option<u32>) -> (u64, Option<Measured>) {
         let rev = self.rev();
-        let room = self.step_room(step);
-        let at = (threads, room);
+        let (room, sustained) = (self.step_room(step), self.sustained_room(step));
+        let at = (threads, room, sustained);
         {
             let mut g = self.measured_of.lock().unwrap_or_else(|e| e.into_inner());
             if g.0 != rev {
@@ -1275,7 +1341,7 @@ impl Sched {
             (mem_mb, Some(Measured { mem_mb, disk_mb: 0, own: false }))
         } else {
             let on = threads.unwrap_or_else(|| self.start_threads(step, [target]));
-            let (mem_mb, from) = b.mem_within(step, target, on, self.offered_guess(step, target), room);
+            let (mem_mb, from) = b.mem_within(step, target, on, self.offered_guess(step, target), room, sustained);
             let m = (from != crate::needs::From::Table).then(|| Measured {
                 mem_mb,
                 disk_mb: b.disk(step, target).unwrap_or(0),
@@ -1296,22 +1362,38 @@ impl Sched {
         self.step_rooms.get(step).copied()
     }
 
-    /// The Macs' rooms each step's spread is bounded by (`step_rooms`), from `macs`: the Macs
-    /// `too_big` weighs (those heard from lately, the lead's own with its capacity: crate::coord's
-    /// `Shared::macs`), each step the most memory one that runs it holds for jobs at its best, as
-    /// its capacity's limit says (a Mac whose capacity says none counts for none: its ask's memory
-    /// is its room now, not at its best, and moves with every ask). Set as the lead packs, weighs
-    /// what is too big and records its state, so a packing reads each once.
+    /// The most memory a Mac that runs `step` sustains for jobs (MB, `sustained_rooms`); None with
+    /// none known. A guess past it is no measure (crate::needs::Book::mem_within, task #1607): no
+    /// Mac would hold that much free for it while its own use goes on, so it is a cold start, run
+    /// alone on an idle Mac, its run measuring it.
+    fn sustained_room(&self, step: &str) -> Option<u64> {
+        self.sustained_rooms.get(step).copied()
+    }
+
+    /// The Macs' rooms each step's spread is bounded by (`step_rooms`) and each step's guesses are
+    /// weighed against (`sustained_rooms`), from `macs`: the Macs `too_big` weighs (those heard
+    /// from lately, the lead's own with its capacity: crate::coord's `Shared::macs`), each step the
+    /// most memory one that runs it holds for jobs at its best, as its capacity's limit says, and
+    /// the most one sustains for jobs, as its capacity's sustained best says (`Capacity::best`:
+    /// its quietest room held 30 minutes of the last 48 hours; its limit while it has none). A Mac
+    /// whose capacity says no limit counts for neither: its ask's memory is its room now, not at its
+    /// best, and moves with every ask. Set as the lead packs, weighs what is too big and records its
+    /// state, so a packing reads each once.
     pub fn set_step_rooms<'a>(&mut self, macs: impl IntoIterator<Item = &'a Ask>) {
         let mut rooms: BTreeMap<String, u64> = BTreeMap::new();
+        let mut sustained: BTreeMap<String, u64> = BTreeMap::new();
         for a in macs {
             let Some(mb) = super::ask_limit(a) else { continue };
+            let held = a.cap.as_ref().and_then(|c| c.best).map_or(mb, |b| b.mem_mb.min(mb));
             for step in &a.can {
                 let e = rooms.entry(step.clone()).or_default();
                 *e = (*e).max(mb);
+                let e = sustained.entry(step.clone()).or_default();
+                *e = (*e).max(held);
             }
         }
         self.step_rooms = rooms;
+        self.sustained_rooms = sustained;
     }
 
     /// Each Mac's time and jobs' start now (`paces`): the models made again when they changed.
@@ -2405,7 +2487,7 @@ impl Sched {
                             ),
                         );
                         let held_for =
-                            r.blocked.as_ref().filter(|_| disk_mb.is_some()).map(|b| (b.0.clone(), b.1.clone()));
+                            r.blocked.first().filter(|_| disk_mb.is_some()).map(|b| (b.0.clone(), b.1.clone()));
                         Held { disk_mb, held_for, ..held }
                     }
                 });
@@ -2755,14 +2837,18 @@ impl Sched {
                             r.braked.push(w);
                         }
                     }
-                } else if r.blocked.is_none() {
+                } else if o.job.is_some() && r.blocked.last().is_some_and(|b| b.0 == o.step) {
+                    // (A planned job is refused whole: named once.)
+                } else {
                     let m = if o.job.is_some() { own } else { self.measured_in(&o.step, t, room.mem_mb) };
                     let past =
                         |m: &Measured| m.mem_mb > room.mem_mb || room.disk_mb.is_some_and(|d| m.disk_mb > d + copies);
                     match m.map(|m| Measured { disk_mb: m.disk_mb.max(job_disk) + fill, ..m }).filter(past) {
                         Some(m) => {
-                            r.blocked = Some((o.step.clone(), t.clone(), m));
-                            credit = copies;
+                            if r.blocked.is_empty() {
+                                credit = copies;
+                            }
+                            r.blocked.push((o.step.clone(), t.clone(), m));
                         }
                         None => r.other += 1,
                     }
@@ -3455,6 +3541,8 @@ pub struct State {
     pub workers: Vec<Asked>,
     /// Each step's Macs' room at their best (`Sched::step_rooms`; a record before them has none).
     pub step_rooms: BTreeMap<String, u64>,
+    /// Each step's Macs' sustained room (`Sched::sustained_rooms`; a record before them has none).
+    pub sustained_rooms: BTreeMap<String, u64>,
     pub costs: BTreeMap<String, Cost>,
     pub floors: BTreeMap<String, Floor>,
     pub disks: BTreeMap<String, u64>,
@@ -3605,6 +3693,7 @@ impl Sched {
                 .filter_map(|w| Some(Asked { ask: w.ask.clone()?, seen_s: age(w.seen), asked_s: w.asked.map(age) }))
                 .collect(),
             step_rooms: self.step_rooms.clone(),
+            sustained_rooms: self.sustained_rooms.clone(),
             costs: self.costs.clone(),
             floors: self.floors.clone(),
             disks: self.disks.clone(),
@@ -3699,6 +3788,7 @@ impl Sched {
             fail_hold: s.fail_hold,
             workers,
             step_rooms: s.step_rooms.clone(),
+            sustained_rooms: s.sustained_rooms.clone(),
             costs: s.costs.clone(),
             floors: s.floors.clone(),
             disks: s.disks.clone(),

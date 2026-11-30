@@ -186,11 +186,19 @@ pub struct Step {
 /// derived from the code versions its outputs are keyed by (`versions`, then `key_versions`) and
 /// its memory's version (`memory_v`), so a change that builds its targets again, or moves its
 /// memory, has its costs and floors learned again, and only its own. A hash of their lines (`v
-/// <name> <version>`), never 0; 0 for a step that declares none (and for a task's kind or a name
-/// the table doesn't know). Never a build key.
+/// <name> <version>`), never 0; 0 for a step that declares none (and for a name the table doesn't
+/// know). A task's kind (`TASKS`): its offering step's way and its own memory version
+/// (`task_way`). Never a build key.
 pub fn cost_version(step: &str) -> u32 {
     static WAYS: std::sync::OnceLock<std::collections::HashMap<&'static str, u32>> = std::sync::OnceLock::new();
-    let ways = WAYS.get_or_init(|| TABLE.iter().map(|r| (r.name, way_of(r))).collect());
+    let ways = WAYS.get_or_init(|| {
+        let mut ways: std::collections::HashMap<&'static str, u32> =
+            TABLE.iter().map(|r| (r.name, way_of(r))).collect();
+        for t in &TASKS {
+            ways.insert(t.name, task_way(t, ways.get(t.step).copied().unwrap_or(0)));
+        }
+        ways
+    });
     ways.get(step).copied().unwrap_or(0)
 }
 
@@ -201,6 +209,21 @@ fn way_of(r: &Step) -> u32 {
     if r.memory_v > 0 {
         lines.push(format!("v memory {}", r.memory_v));
     }
+    way_of_lines(&lines)
+}
+
+/// `cost_version` of task kind `t`, its offering step's way `step_v`: a task runs its step's last
+/// programs, so its memory moves with that step's way, and with its own memory version.
+fn task_way(t: &Task, step_v: u32) -> u32 {
+    let mut lines = vec![format!("v step {step_v}")];
+    if t.memory_v > 0 {
+        lines.push(format!("v memory {}", t.memory_v));
+    }
+    way_of_lines(&lines)
+}
+
+/// A way of `lines` (`cost_version`): a hash of them, never 0; 0 for none.
+fn way_of_lines(lines: &[String]) -> u32 {
     if lines.is_empty() {
         return 0;
     }
@@ -1382,9 +1405,9 @@ pub const TABLE: [Step; 65] = [
     Step {
         shared: true,
         versions: &[("unit", || super::build::UNIT_V.to_string())],
-        // (1: staging streams the terrain's tiles to its archive and the base pack is written a
-        // way at a time, task #1263: a dense z6 tile's runs before don't size it.)
-        memory_v: 1,
+        // (2: its peak its processes' footprints together, task #1607: a run before took its
+        // largest program's resident size, which counted the packs it maps.)
+        memory_v: 2,
         reads: &[In { name: "extract", of: idents::extract }, In { name: "roads", of: idents::roads }, In { name: "ways", of: idents::ways }, In { name: "elevation", of: idents::elevation }, In { name: "unit-sources", of: idents::unit_sources }, Of { step: "terrain-lo", of: u_lo, grain: Grain::Tiles(idents::unit_tiles) }, Of { step: "terrain-hi", of: u_hi, grain: Grain::Tiles(idents::nothing) }, Of { step: "terrain-deep", of: u_deep, grain: Grain::Tiles(idents::unit_deep_tiles) }, OfAlong { step: "terrain-lo", of: ua_lo }, OfAlong { step: "terrain-hi", of: ua_hi }, OfAlong { step: "terrain-deep", of: ua_deep }, All { step: "heritage-sites", grain: Grain::Read(idents::heritage_slices) }, All { step: "reach", grain: Grain::Read(idents::nothing) }, All { step: "buildings", grain: Grain::Read(idents::roadside) }],
         ..step(
             "roads",
@@ -1684,11 +1707,16 @@ pub const TABLE: [Step; 65] = [
     },
     Step {
         alone: true,
+        // (1: its peak its processes' footprints together, task #1607: a run before took the
+        // `scenic` program's resident size.)
+        memory_v: 1,
         ..step("upkeep", Keep, World, "gc", "Removes replaced files from the NAS.", w_gc)
     },
     Step {
         alone: true,
         records_only: true,
+        // (1: as gc's.)
+        memory_v: 1,
         ..step(
             "upkeep",
             Keep,
@@ -1720,6 +1748,9 @@ pub struct Task {
     pub step: &'static str,
     /// The free disk a member's job of it needs (bytes; crate::agent's `member_need`).
     pub disk: u64,
+    /// Its memory's version, as a step's (`Step::memory_v`), folded into its cost version
+    /// (`task_way`).
+    pub memory_v: u32,
 }
 
 pub const TASKS: [Task; 4] = [
@@ -1729,6 +1760,9 @@ pub const TASKS: [Task; 4] = [
         does: "A tile's last steps (its scenic metrics), offered as the lead builds its roads.",
         step: "unit",
         disk: 5 << 30,
+        // (1: its peak its processes' footprints together, task #1607: a run before took its
+        // largest program's resident size, which counted the files it maps. The same for each kind.)
+        memory_v: 1,
     },
     // (A file of tens of MB, and their tiles: 1 GB.)
     Task {
@@ -1736,11 +1770,24 @@ pub const TASKS: [Task; 4] = [
         does: "A group of a terrain tile's z8 subtrees.",
         step: "terrain-hi",
         disk: 1 << 30,
+        memory_v: 1,
     },
     // (It reads the squares where they lie, and writes ~80 MB: 1 GB.)
-    Task { name: trees::trees::task::KIND, does: "A row of a tree cover tile's blocks.", step: "trees", disk: 1 << 30 },
+    Task {
+        name: trees::trees::task::KIND,
+        does: "A row of a tree cover tile's blocks.",
+        step: "trees",
+        disk: 1 << 30,
+        memory_v: 1,
+    },
     // (A 3D buildings' z8 tile, its blocks: 5 GB.)
-    Task { name: bld::bld::task::KIND, does: "A z8 tile of a 3D buildings tile.", step: "bldtiles", disk: 5 << 30 },
+    Task {
+        name: bld::bld::task::KIND,
+        does: "A z8 tile of a 3D buildings tile.",
+        step: "bldtiles",
+        disk: 5 << 30,
+        memory_v: 1,
+    },
 ];
 
 /// The row of `step` (by its name now: `current`); None for one the table doesn't know (a task's
@@ -2611,6 +2658,33 @@ fn w_prune(l: &str, removal: bool) -> bool {
 // (The plan's own tests: pipeline's alone, not where agentcore compiles the plan in, agentcore/build.rs.)
 #[cfg(all(test, not(in_agentcore)))]
 mod tests {
+    /// Task #1607 (30 Nov, live): the cost lines written while a z6 tile's, a task's and the
+    /// `scenic` program's jobs took a program's resident size for their peak (unit's way at its
+    /// memory version 1, a task's kind's and gc's and redo's at 0) are of no way they run now, so the
+    /// needs model reads none of them: a z6 tile whose line said 12.3 GB (its elevation program's
+    /// packs, mapped) is a cold start, sized by no such line, nor its task or the clean-up.
+    #[test]
+    fn the_cost_lines_of_resident_peaks_size_nothing() {
+        use agentcore::coord::{task_cost_key, Cost};
+        use agentcore::needs::{Book, From};
+        let unit = *super::TABLE.iter().find(|r| r.name == "unit").unwrap();
+        let rss_way = super::way_of(&super::Step { memory_v: 1, ..unit });
+        let rss = |v: u32| Cost { peak_mb: 12_258, secs: 600, v, ..Default::default() };
+        let mut costs: std::collections::BTreeMap<String, Cost> =
+            (1..=12).map(|i| (format!("6/1/{i}"), rss(rss_way))).collect();
+        costs.insert("6/18/23".into(), rss(rss_way));
+        costs.insert(task_cost_key("tail", "6/18/23"), rss(0));
+        costs.insert(agentcore::coord::cost_key("gc", "gc"), rss(0));
+        let (paces, records) = (Default::default(), Default::default());
+        let inputs = agentcore::needs::Inputs { paces: &paces, records: &records, tuning: Default::default() };
+        let b = Book::pool(crate::agent::theplan::the_plan(), &costs, None, inputs);
+        for (step, target) in [("unit", "6/18/23"), ("tail", "6/18/23"), ("gc", "gc")] {
+            assert!(b.own(step, target).is_none(), "{step} {target}: its line is no measure");
+            assert_eq!(b.mem(step, target, 0, 3_700).1, From::Table, "{step} {target}: a cold start");
+        }
+        assert_eq!(b.model("unit").needs.runs, 0, "none of them a run of the way it runs now");
+    }
+
     /// Task #1253: a step's cost version is derived from the code versions its outputs are keyed
     /// by, so a version's change moves the cost version of exactly the steps keyed by it (terrain-hi's
     /// `TERRAIN_V`: terrain-hi, terrain-deep and terrain-lo, which name it), every other step's
@@ -2625,9 +2699,18 @@ mod tests {
             let declared = !r.versions.is_empty() || !r.key_versions.is_empty() || r.memory_v > 0;
             assert_eq!(v != 0, declared, "{}: 0 exactly when it declares no version", r.name);
         }
-        assert_eq!(cost_version("tail"), 0, "a task's kind");
+        // (Task #1607: a task's kind's way is its offering step's and its own memory version's:
+        // either raised moves it.)
+        for k in &super::TASKS {
+            let (step_v, v) = (cost_version(k.step), cost_version(k.name));
+            assert_eq!(v, super::task_way(k, step_v), "{}", k.name);
+            assert_ne!(v, 0, "{}", k.name);
+            assert_ne!(super::task_way(k, step_v.wrapping_add(1)), v, "{}: its step's way moved", k.name);
+            let raised = super::Task { memory_v: k.memory_v + 1, ..*k };
+            assert_ne!(super::task_way(&raised, step_v), v, "{}: its memory version raised", k.name);
+        }
         // (A memory version raised moves its step's way and no other's, a step of none's too.)
-        for name in ["unit", "gc"] {
+        for name in ["unit", "backup"] {
             let i = TABLE.iter().position(|r| r.name == name).unwrap();
             let mut t = TABLE;
             t[i].memory_v += 1;

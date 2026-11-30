@@ -4587,7 +4587,6 @@ fn unit_step(out: &mut Out, args: &[String], scratch: &Path) -> Result<()> {
         let local_piece = scratch.join(format!("piece-{}.osm.pbf", u.dash()));
         // Its scenic results from its last run, kept in the shared cache (mapview::scache::Carry).
         let carry = mapview::scache::Carry { dir: tools.scenic_kept(u) };
-        roads::unit::take_peak();
         // Its roadside buildings: the folder given by hand, else the release's tiles near its roads.
         let mut tools = tools.clone();
         if buildings.is_some() {
@@ -4702,7 +4701,6 @@ fn unit_step(out: &mut Out, args: &[String], scratch: &Path) -> Result<()> {
             carry,
             piece,
             t,
-            peak: roads::unit::take_peak(),
             // (Its window ends here, the next z6 tile's begins: what follows, its tail and its
             // saving, beside the next's work, is the next's, the last's the job's tail,
             // `note_cost_tail`.)
@@ -4753,7 +4751,6 @@ fn unit_step(out: &mut Out, args: &[String], scratch: &Path) -> Result<()> {
                         }
                     }
                     buildstore::costin::add_to(&mut b.sizes, taken);
-                    b.peak = b.peak.max(roads::unit::take_peak());
                 }
                 commit_unit(out, &date, b, "here")?;
             }
@@ -4849,7 +4846,6 @@ struct Tile {
     carry: mapview::scache::Carry,
     piece: store::nasfs::NasPath,
     t: std::time::Instant,
-    peak: u64,
     /// The most the job's processes held together while it was built here (bytes, sampled: what
     /// the agent's memory guard measures too), its measure (`SCENIC_COSTS`).
     group: u64,
@@ -4934,7 +4930,6 @@ fn settle_tails(
             Some(how) => {
                 let (mut b, _) = waiting.remove(i).unwrap();
                 buildstore::costin::add_to(&mut b.sizes, read);
-                b.peak = b.peak.max(roads::unit::take_peak());
                 commit(b, &how.how())?;
             }
         }
@@ -4968,8 +4963,7 @@ fn commit_unit(out: &mut Out, date: &str, b: Built, how: &str) -> Result<()> {
 /// `commit_unit`'s work.
 fn commit_tile(out: &mut Out, date: &str, b: Built, how: &str) -> Result<()> {
     // (What its folders link to held to its end, after they go: `_linked`.)
-    let Built { tile: Tile { u, dir, bdir, rep, carry, piece, t, peak, group, disk, mut sizes, pieces, .. }, _linked } =
-        b;
+    let Built { tile: Tile { u, dir, bdir, rep, carry, piece, t, group, disk, mut sizes, pieces, .. }, _linked } = b;
     use roads::unit::stage as unit_stage;
     tile_progress(|a| a.on(&u.slash()));
     let clean = || {
@@ -5125,21 +5119,20 @@ fn commit_tile(out: &mut Out, date: &str, b: Built, how: &str) -> Result<()> {
     let_go();
     clean();
     s.end();
-    // The most memory the job's processes held together while it was built here (as the agent's
-    // memory guard measures a job: the same kind of figure, so either takes the other's place),
-    // noted for the coordinator (`SCENIC_COSTS`), which gives a worker only z6 tiles that fit its
-    // memory; its steps' programs' most, one at a time, logged against its extract's size.
+    // The most memory the job's processes held together while it was built here (their footprints,
+    // as the agent's memory guard measures a job: `Tile::group`), noted for the coordinator
+    // (`SCENIC_COSTS`), which gives a worker only z6 tiles that fit its memory; logged against its
+    // extract's size.
     let piece_mb = piece.metadata().map(|m| m.len() >> 20).unwrap_or(0);
-    let peak = peak.max(roads::unit::take_peak());
     eprintln!(
-        "unit {}: base pack of {} ways in {:.0?}; piece {piece_mb} MB, its steps' programs' peak memory {:.1} GB",
+        "unit {}: base pack of {} ways in {:.0?}; piece {piece_mb} MB, peak memory {:.1} GB",
         u.slash(),
         idx.len(),
         t.elapsed(),
-        peak as f64 / 1e9
+        group as f64 / 1e9
     );
     if let Some(p) = std::env::var_os("SCENIC_COSTS") {
-        let line = serde_json::json!({ "unit": u.slash(), "peak_mb": group.max(peak) >> 20, "secs": t.elapsed().as_secs(), "v": pipeline::agent::theplan::the_plan().cost_version("unit"), "disk_mb": disk >> 20, "sizes": sizes });
+        let line = serde_json::json!({ "unit": u.slash(), "peak_mb": group >> 20, "secs": t.elapsed().as_secs(), "v": pipeline::agent::theplan::the_plan().cost_version("unit"), "disk_mb": disk >> 20, "sizes": sizes });
         note_cost_line(&p, &format!("unit {}", u.slash()), "what it cost", &line);
         COST_LINES.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -7346,6 +7339,8 @@ mod tests {
         let _done = store::testkit::EnvVar::set(jobrt::control::DONE_ENV, &done);
         let costs = d.path().join("costs");
         let _costs = store::testkit::EnvVar::set("SCENIC_COSTS", &costs);
+        // (Its memory sampled from here, as a job's from its start: `job_measured`.)
+        jobrt::sys::reset_group_peak();
         let now = std::time::Instant::now;
         // Each target's cost line, with its own uploads' bytes and files.
         let cost_of = |target: &str| -> Option<(u64, u64)> {
@@ -7542,6 +7537,8 @@ mod tests {
         let _done = store::testkit::EnvVar::set(jobrt::control::DONE_ENV, d.path().join("done"));
         let costs = d.path().join("costs");
         let _costs = store::testkit::EnvVar::set("SCENIC_COSTS", &costs);
+        // (Its memory sampled from here, as a job's from its start: `job_measured`.)
+        jobrt::sys::reset_group_peak();
         let key = |t: &str| agentcore::coord::cost_key("slope", t);
         let root = d.path().join("nas");
         std::fs::create_dir_all(&root).unwrap();
@@ -7624,6 +7621,8 @@ mod tests {
             let v = v.into_string().unwrap();
             let (step, dir) = v.split_once(' ').unwrap();
             let dir = std::path::Path::new(dir);
+            // (Its memory sampled from here, as a job's from its start: `job_measured`.)
+            jobrt::sys::reset_group_peak();
             let root = store::nasfs::NasRoot::local_for_test(&dir.join("root"));
             let mut out = super::Out::unbound(&root, &dir.join("scratch")).unwrap();
             let none = super::BTreeSet::new();
@@ -7940,7 +7939,6 @@ mod tests {
             carry: mapview::scache::Carry { dir: d.path().join("kept") },
             piece: root.join("piece"),
             t: std::time::Instant::now(),
-            peak: 0,
             group: 0,
             disk: 0,
             anywhere: vec![run.clone()],

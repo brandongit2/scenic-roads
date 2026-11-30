@@ -88,7 +88,10 @@ Common rules:
   itself and closed it) is answered 410, that lease is gone; 404 is an input the task hasn't.
 - **What comes back:** only files the steps changed (hashes of the inputs tell).
 - **Memory:** predicted from the files (a tail: three times over, at least 300 MB; each kind has
-  its own floor) until a worker's run measures it; then that, plus a tenth.
+  its own floor) until a worker's run measures it, the way its kind runs now (`cost_version`:
+  its offering step's way and its own memory version); then that, plus a tenth. A run's peak is
+  what the task's process and its steps' programs held together, their footprints summed
+  (`jobrt::sys::group_peak`), never a program's resident size, which counts the files it maps.
 - **Pace and patience:** the coordinator measures each worker's pace per kind against the job's
   own Mac (`Tasks::note_pace`). A job needing a task nobody took waits up to 30 s
   (`offload::LEASE_WAIT`) only while a taker that beats this Mac by a quarter (`task::beats`), or

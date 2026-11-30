@@ -1141,8 +1141,13 @@ names such a step and then a `…_V` or `…VERSION` constant, inside it as `{V}
 argument or next expression, names one its row declares, and a row declaring any has such a
 string; a version a key reads another way is not found), then its memory version (`memory_v`,
 the line `v memory <n>`, none at 0); 0 for a step that declares none (osm-pass, pass-sets,
-buildings, prune, the catalogue and the catalogue held, inputs, gc, redo, backup) and for a
-task's kind. The inputs check declares none on purpose: its key names each unit's own checker
+buildings, prune, the catalogue and the catalogue held, inputs, backup). A task's kind
+(`steps::TASKS`) has the way of the step that offers it (the line `v step <its way>`) and its own
+memory version. A peak is what a job's processes held together, their footprints summed as the
+memory guard measures a job (`jobrt::sys::group_peak`), never a resident size, which counts the
+files a program maps (task #1607: a z6 tile's elevation program over 27 GB of packs, 12.3 GB
+resident, 1.0 GB its footprint); unit's memory version 2, gc's and redo's 1 and each task kind's
+1 leave the lines that took one out. The inputs check declares none on purpose: its key names each unit's own checker
 (translations' `check.py` digest and the Python it runs in, `lint::PYTHON_VERSION`), so one
 step-wide way of them would have every unit's costs learned again for one unit's checker; that
 unit is checked again under the new one and its own cost replaced, and a checker's change that
@@ -1179,10 +1184,13 @@ most its nearest measured targets of the step took (rings outward until they hol
 predicted under, a median error at most 50 %): what a target holds is its place's, whichever Mac
 runs it. Else, for z6 tiles and landmark candidates while their step has from one to under
 `MIN_RUNS` (10) runs of the way it runs now, their extract-size guess, while it is within the most
-a Mac that runs their step holds for jobs at its best (`Sched::step_room`); else **its step's
-needs** (below); else a cold start. A guess is not a measure: with no run of the way it runs now,
-or past that room, the target is a cold start, its guess sizing only its provisional need, so a
-figure no run gave never holds it off every Mac.
+a Mac that runs their step sustains for jobs (`Sched::sustained_room`: its capacity's sustained
+best, `Capacity::best`, its quietest room held 30 minutes of the last 48 hours; its limit while it
+has none); else **its step's needs** (below); else a cold start. A guess is not a measure: with no
+run of the way it runs now, or past that room, the target is a cold start, its guess sizing only
+its provisional need, so a figure no run gave never holds it off every Mac, nor waits for room no
+Mac sustains (task #1607: a z6 tile's 12 GB guess, within the mini's 31 GB limit, is past its
+5.4 GB sustained).
 
 **What a step needs** (`needs::model::Model`): what a target needs apart from what its Mac supplied,
 by the size of its input, so a prediction is its needs over a Mac's supply and crowding is an input,
@@ -1752,7 +1760,10 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
     says how many targets of which steps, and the refusal: what in its capacity held the job back.
     Refused for room, it names the first target past it, what it needs and what the Mac is short
     of ("lo 3/6/3 needs 12.7 GB of memory and 35.2 GB of disk: disk short by 19.2 GB (…)"), then
-    how many other targets are held by jobs, done, backing off, or held otherwise. With nothing
+    every other target past it, by step, with the most one of them needs and what of the room it is
+    past ("; also refused for their room: unit 6/18/23, 6/18/24 (up to 12.0 GB of memory and 0.0
+    GB of disk: past the memory left)"), then how many other targets are held by jobs, done,
+    backing off, or held otherwise. With nothing
     free but work held behind the plan's waits, it names those waits.
   - *stuck*: a leased job whose work hasn't moved (no change in its progress line, target, phase,
     NAS bytes, files or internet bytes between its beats) for more than the overdue factor times

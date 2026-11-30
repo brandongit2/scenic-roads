@@ -362,15 +362,6 @@ impl Stage {
     }
 }
 
-/// The most memory (resident, bytes) one of the steps' programs took since `take_peak` last read it.
-static PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The most memory one of the steps' programs took since the last call (scenic-build's log line per
-/// z6 tile), and starts again.
-pub fn take_peak() -> u64 {
-    PEAK.swap(0, std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The folder copied (cloned) to `<snap>/<n> <what> <when>`, with the command in `….cmd` (program,
 /// then `arg` and `env` lines).
 fn snapshot(snap: &Path, n: usize, c: &Command, dir: &Path, what: &str, when: &str) -> Result<()> {
@@ -462,12 +453,11 @@ fn run(mut c: Command, what: &str, log: &Path) -> Result<()> {
             });
         }
     });
-    // Waited for with what it used: its (and its programs') peak memory.
-    let waited = jobrt::sys::wait_with_peak(child).with_context(|| format!("wait for {what}"));
+    // (Its memory is the job's, its process group's: jobrt::sys::group_peak.)
+    let waited = child.wait().with_context(|| format!("wait for {what}"));
     read.join().ok();
     store::nasio::take_program(&counts);
-    let (st, peak) = waited?;
-    PEAK.fetch_max(peak, std::sync::atomic::Ordering::Relaxed);
+    let st = waited?;
     if !st.success() {
         // The end of its log into the job's: the z6 tile's folder, its log with it, goes when the next
         // job starts.
@@ -483,7 +473,7 @@ fn run(mut c: Command, what: &str, log: &Path) -> Result<()> {
         }
         bail!("{what} failed ({st}); see {}", log.display());
     }
-    eprintln!("  {what}: {:.0?}, {} MB at most", t.elapsed(), peak >> 20);
+    eprintln!("  {what}: {:.0?}", t.elapsed());
     stage_said(what, 1.0, Some(t.elapsed()));
     Ok(())
 }

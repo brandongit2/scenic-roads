@@ -1475,6 +1475,11 @@ fn main() -> std::process::ExitCode {
 fn cli_main() -> Result<()> {
     // (Its command line checked first: `--help` or a flag it doesn't know runs nothing.)
     let cli = cli::Cli::parse();
+    // (A job's run, its costs noted (`SCENIC_COSTS`: the clean-up's, a redo's): its processes'
+    // footprint sampled from its start, its cost lines' memory, agentcore::agent::jobs::note_cost.)
+    if std::env::var_os("SCENIC_COSTS").is_some() {
+        jobrt::sys::reset_group_peak();
+    }
     // This Mac's cap on the NAS calls a process holds past their deadline (the build page's "NAS
     // calls held", store::deadline): as set in the agent's folder; a job's is given it by its agent.
     if std::env::var_os(store::deadline::CAP_ENV).is_none() {

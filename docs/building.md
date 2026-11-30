@@ -644,7 +644,8 @@ available. Until work is done, the map stays as its last update left it.
 **Status.**
 - `scenic status` (the lead, its jobs, what waits, the checklist by stage and step, the regions;
   its flags: a Mac idle while work it could take waits (refused for its room, the first target
-  past it, what it needs and what the Mac is short of, each by how much), a job whose work stopped moving (stuck),
+  past it, what it needs and what the Mac is short of, each by how much, then every other target
+  past it by step), a job whose work stopped moving (stuck),
   a map update due that hasn't gone out, docs/pool.md
   §10, Flags; `--flags` alone, with the pool's warnings and the failures
   since a time, as tools/dev/health.sh reads them),
