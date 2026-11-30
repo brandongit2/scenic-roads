@@ -24,7 +24,7 @@
 #   devtools  node --test tools/devtools/test/*.test.mjs (the task board's and the dev job dashboard's
 #             APIs), when tools/devtools or the build page's timeline modules it serves changed
 #   devjob    tools/dev/test/devjob.zsh (the dev jobs' recorder), when tools/dev/devjob* or its tests changed
-#   shell     tools/app/test/shell.zsh (publish.sh's shell steps, tools/app/lib.zsh) and remote-tests.zsh (the copy to the test Mac, its disk room), when tools/app changed
+#   shell     tools/app/test/shell.zsh (publish.sh's shell steps, tools/app/lib.zsh) and remote-tests.zsh (the test Mac's slots and shares), when tools/app changed
 #   testguard tools/dev/test/test-guard.zsh (the test guard's verdicts on a subagent's commands), when it or shellwords.py changed
 #   gitguard  tools/dev/test/git-guard.zsh (whose checkout a git write goes to), when the git guard,
 #             shell-guard.sh or shellwords.py changed
@@ -50,9 +50,9 @@
 #             keep time testkit and the cargo shim say), when ran.zsh, its test, testkit or the shim changed
 #   swift     swiftc of tools/status/main.swift (publish's line) and its --test (arguments, reopen, launchd), when tools/status changed
 #   tests     the tests tools/dev/affected-tests.sh prints, as one `cargo nextest run` (its --nextest),
-#             run on the test Mac (tools/app/remote-tests.sh, key <worktree>.check: never its agent's
-#             own runs' key; here on the test Mac or with SCENIC_CHECK_LOCAL=1; else, kept from it,
-#             not run: a FAIL)
+#             run on the test Mac, this Mac (tools/app/remote-tests.sh, key <worktree>.check: never
+#             its agent's own runs' key; in a slot of its capacity); on another Mac only with
+#             SCENIC_CHECK_LOCAL=1, else not run: a FAIL)
 #   python    pyflakes on the changed .py files (a deleted one's: the rest of its folder's) and
 #             unittest in their folders' test_*.py, when producers/ or dem/ changed
 # Its cargo is tools/dev/bin/cargo: in an agent worktree, this Mac's shared build folder, one build
@@ -60,8 +60,7 @@
 # It stops at a failed part (#1524): the parts listed before clippy all run (fmt, guards and the
 # other checks of seconds), so each of their failures shows at once; after a failure, clippy, prod,
 # the tests and python don't run ("not run", naming what failed) and nothing is recorded.
-# Prints PASS/FAIL/REUSE/skip per part, with its wall and CPU time on this Mac (tests: the test Mac's
-# too); each part's whole output is kept in ~/Library/Logs/scenic/check-<time>/. A clean checkout
+# Prints PASS/FAIL/REUSE/skip per part, with its wall and CPU time; each part's whole output is kept in ~/Library/Logs/scenic/check-<time>/. A clean checkout
 # whose tree and merge-base tree a pass already recorded passes at once (no part runs again).
 # A rebased branch (#950), or one edited since a pass (#969): on a clean checkout, clippy and the
 # tests part are reused from an earlier pass when tools/dev/check-reuse.py shows it holds (main's
@@ -79,8 +78,8 @@
 # While it runs, its run's span is live, its working folder the checkout (report-guard.sh lets that
 # worktree's agent stop meanwhile). It runs nothing while the PM holds runs (the main checkout's
 # .git/hold-runs). Each part runs in a process group of its own; a TERM or an INT stops check.sh at
-# once and the whole group of the part it runs (#1580), the tests' run on the test Mac with it: a
-# run a review made stale is stopped so.
+# once and the whole group of the part it runs (#1580), the tests' run with it: a run a review
+# made stale is stopped so.
 set -uo pipefail
 case $#:${1:-} in
   0:) ;;
@@ -286,8 +285,7 @@ clippyset() {  # the packages, as `-p <name>`… or `--workspace`, in $reply; no
 }
 # One turn with the shared build folder from clippy through prod and the tests' build (#1123, #1133),
 # when two of them run here: a hold (tools/dev/bin/cargo --scenic-hold, in line as any cargo) that
-# their cargos build under, let go as the first test starts, when the tests go to the test Mac
-# (remote-tests.sh), or after the tests part. Before, clippy let the folder go and the tests' build
+# their cargos build under, let go as the first test starts, or after the tests part. Before, clippy let the folder go and the tests' build
 # queued again (86 s behind two agents, 10 Nov).
 holdpid=
 holdon() {
@@ -328,10 +326,9 @@ if [[ ${verdict[clippy]:-} == reuse ]]; then reuse prod ${from[clippy]} ${why[cl
 elif (( rustin )) && stopped prod; then :
 elif (( rustin )); then part --parse cargo prod cargo check -q --workspace --lib --bins
 else skip prod "no workspace crate changed"; fi
-# The tests run on the test Mac (tools/app/remote-tests.sh, #442: an exact copy of this tree, a build
-# folder per test slot, as many runs at a time there as its capacity's slots, the rest queued); here on the test Mac itself
-# or with SCENIC_CHECK_LOCAL=1; kept from the test Mac otherwise (it is down, …), not run: a FAIL
-# saying why (remote-tests.sh's NOT RUN line).
+# The tests run on the test Mac, this Mac (tools/app/remote-tests.sh, #442: as many runs at a time as
+# its capacity's slots, the rest queued); on another Mac only with SCENIC_CHECK_LOCAL=1, else not
+# run: a FAIL saying why (remote-tests.sh's NOT RUN line).
 rt=$root/tools/app/remote-tests.sh
 # (Test builds without debug info: Cargo.toml's [profile.test], #918, the same as an agent's own runs.)
 if (( ${#tests} )) && [[ ${verdict[tests]:-} == reuse ]]; then reuse tests ${from[tests]} ${why[tests]}
@@ -356,14 +353,11 @@ else
   if (( ${#tests} )) && (( ! ${#nx} )); then
     summary+="FAIL  tests  (affected-tests.sh --nextest couldn't read $logs/tests-run)"; print "tests ... FAIL"; fails+=tests
   elif (( ${#tests} )); then
-    # (Its own key, <worktree>.check (#1524): an agent's own runs take the worktree's name, and
-    # #1076's check queued 490 s behind its agent's 22-min run on that key.)
+    # (Its own key, <worktree>.check (#1524), naming its run in its slot and on the dev jobs page
+    # apart from its agent's own runs, which take the worktree's name.)
     key=${root:t}; [[ $root == */.claude/worktrees/* ]] || key=main-checkout; key+=.check
     part tests $rt $key $root $run
-    # (The test Mac's own wall and CPU, which this Mac's time of the part doesn't count.)
-    r=$(grep -h '^remote-tests: the run took' $logs/tests.log | tail -1)
-    [[ -n $r ]] && summary[-1]+="  [${r#remote-tests: }]"
-    # (Kept from the test Mac, not run: why, on the summary's line.)
+    # (Not run: why, on the summary's line.)
     r=$(grep -h '^remote-tests: NOT RUN: ' $logs/tests.log | tail -1)
     [[ -n $r ]] && summary[-1]+="  [${${r#remote-tests: }%%. Tests run on the test Mac*}]"
   else skip tests "no affected Rust tests"; fi

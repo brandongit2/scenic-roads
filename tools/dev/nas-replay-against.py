@@ -101,7 +101,6 @@ def main():
         filt = "budget::nas::tests::the_readings budget::nas::tests::bursts_with_the_disks_read"
         run = subprocess.run([os.path.join(HERE, "tools/app/remote-tests.sh"), key, tree,
                               f"cargo nextest run -p jobrt --no-capture --no-fail-fast {filt}"])
-        subprocess.run([os.path.join(HERE, "tools/app/remote-tests.sh"), "--drop", key])
         return run.returncode
     finally:
         if not keep:

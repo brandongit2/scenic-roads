@@ -13,20 +13,20 @@ Not seen: a run through a shell function or alias, a script file, or a substitut
 
 **Where a test run goes (#1398).** A `cargo test`, `cargo t` or `cargo nextest run` the guard finds (by any path to
 cargo, after prefixes, cargo's own flags, inside `sh -c` and `eval`) is refused unless this Mac is the test Mac (the
-M4: `tools/app/test-mac.zsh`'s `is_test_mac`, the one definition, which remote-tests.sh and the cargo shim use too:
-`SCENIC_TEST_MAC`, default `Brandons-MacBook-Pro`, against `scutil --get LocalHostName`). The refusal says to run
-`tools/dev/check.sh` or `tools/app/remote-tests.sh <key> <worktree> 'cargo nextest run -p <crate> <filter>'`, which
-hold their cargo in a quoted argument the guard doesn't read as a run, as an `ssh` to the test Mac does. Not refused:
+M1, the PM's own Mac, where every agent works: `tools/app/test-mac.zsh`'s `is_test_mac`, the one definition, which
+remote-tests.sh and the cargo shim use too: `SCENIC_TEST_MAC`, default `MacBook-Pro-de-Brandon`, against `scutil --get
+LocalHostName`). The refusal says to run `tools/dev/check.sh` or `tools/app/remote-tests.sh <key> <worktree> 'cargo
+nextest run -p <crate> <filter>'`, which hold their cargo in a quoted argument the guard doesn't read as a run. Not refused:
 those, a `--no-run` (a build), builds, `clippy`, `check` and `fmt` (check.sh runs those here on purpose), and text
 that only mentions a run (a grep, an echo, a commit message, a heredoc).
 
 *The override is the PM's.* The hook tells a subagent's call from the PM's by the `agent_id` Claude Code gives a
-subagent's tool calls; the PM's own commands aren't checked. Tests run here instead when `tests_local` holds in the
-hook's own environment, Claude Code's, which no agent's command reaches: `SCENIC_TESTS_LOCAL` or
-`SCENIC_CHECK_LOCAL` set there (the session started with it), or the PM's marker, the main checkout's
-`.claude/tests-local` (a line saying why), which lets every agent on this Mac run its tests here, through
-check.sh and remote-tests.sh too, while the test Mac is away; `tools/dev/health.sh` shows it while it is there, and
-the PM deletes it when the test Mac is back. An agent's command that sets one of `SCENIC_TESTS_LOCAL`,
+subagent's tool calls; the PM's own commands aren't checked. Tests run on a Mac that isn't the test Mac when
+`tests_local` holds in the hook's own environment, Claude Code's, which no agent's command reaches:
+`SCENIC_TESTS_LOCAL` or `SCENIC_CHECK_LOCAL` set there (the session started with it), or the PM's marker, the main
+checkout's `.claude/tests-local` (a line saying why), which lets every agent on that Mac run its tests there, through
+check.sh and remote-tests.sh too (outside the test Mac's slots); `tools/dev/health.sh` shows it while it is there, and
+the PM deletes it when it is no longer needed (on the test Mac itself it changes nothing, and health.sh says to delete it). An agent's command that sets one of `SCENIC_TESTS_LOCAL`,
 `SCENIC_CHECK_LOCAL`, `SCENIC_TESTS_LOCAL_FILE`, `SCENIC_THIS_MAC` or `SCENIC_TEST_MAC` (`VAR=…`, `env`,
 `export`, `typeset`, `launchctl setenv`), or writes or removes the marker (a redirection, `touch`, `cp`, `rm`, …),
 is refused, saying only the PM sets them. The PM's own fallback: `SCENIC_TESTS_LOCAL=1 tools/dev/check.sh` (or
@@ -36,7 +36,7 @@ is refused, saying only the PM sets them. The PM's own fallback: `SCENIC_TESTS_L
 not `--no-run`) from a worktree under `.claude/worktrees/` on another Mac, with the same `tests_local`, read from its
 own environment: it catches what the hook can't read (a script file, a function, a heredoc fed to a shell), but any
 command can set that environment, and the real cargo by its path (`~/.cargo/bin/cargo` in a script) skips the shim.
-Outside a worktree (the main checkout, publish.sh's tree, the test Mac's copies) it refuses nothing. Not caught
+Outside a worktree (the main checkout, publish.sh's tree) it refuses nothing. Not caught
 either: a test binary run straight from the build folder. The hook is the gate for the ordinary mistake; a
 determined agent can still get round both. Tested by `tools/dev/test/test-guard.zsh` (the hook) and
 `tools/dev/test/shared-target.zsh` (the shim), both with `SCENIC_THIS_MAC` (a stand-in for this Mac's name) and
@@ -114,7 +114,7 @@ determined agent can still get round both. Tested by `tools/dev/test/test-guard.
   it holds them to module-path filters). A full suite only to reproduce a failure
   the PM names: mark the command `#repro`.
 - `--release` only for performance work: mark the command `#perf` (it may use `--workspace`).
-- **A measurement run** (#1575): a run sent to the test Mac that times tests or programs or imitates
+- **A measurement run** (#1575): a run on the test Mac that times tests or programs or imitates
   publish's (a whole crate's suite, the plan tests' full set) says so in the command remote-tests.sh
   runs: `#perf` (or `#repro`) in it as a word, a comment of the command itself
   (`remote-tests.sh <key> <tree> 'cargo test --release -p terrain -- … #perf'`, not after the closing
@@ -220,7 +220,7 @@ as prod does. Not built by either: tools/bldfield (its own workspace, a hand-run
 installed; fmt only); the status app is Swift (its own part).
 `tools/dev/test/check-reuse.zsh` runs when the reuse rule's files (check.sh, check-reuse.py,
 affected-tests.sh, merge-ok.sh) or the test changed.
-One PASS/FAIL/REUSE line per part with its wall and CPU time here (the tests part also the test Mac's);
+One PASS/FAIL/REUSE line per part with its wall and CPU time;
 whole outputs in ~/Library/Logs/scenic/check-<time>/. A pass on a clean checkout (nothing
 untracked either) records HEAD in `.git/check-passed` with its tree key (`tree` HEAD's tree, `base`
 the merge-base's tree), `at` the merge-base, `tests` the hash of its test commands and a `reused
@@ -498,8 +498,7 @@ there itself. Third-party crates and unchanged code compile once per Mac, not on
   says so. shared-target.zsh checks that every built-in of `cargo --list` is in one list.
 - A worktree's own `target/` isn't written: run a built program through `cargo run` (which runs
   a clone), never `target/…/<bin>` or a path in the shared folder, which the next worktree's build
-  may have replaced. remote-tests.sh builds on the test Mac in its own folder; the shared one is
-  never copied there.
+  may have replaced.
 - sccache still wraps rustc inside `.claude/worktrees/` (the untracked
   `.claude/worktrees/.cargo/config.toml`, #439; ~/Library/Caches/scenic-sccache, 10 GB cap): it
   refills third-party crates after a sweep. It can't share the workspace's crates across worktrees
@@ -523,8 +522,8 @@ there itself. Third-party crates and unchanged code compile once per Mac, not on
 
 The dev job dashboard (the dev tools app's `/jobs/`, tools/devtools/README.md) shows every run of
 check.sh (each part, its compiles from cargo's output), publish.sh (each step), remote-tests.sh
-(the waits for the test Mac's key and a slot, the copy, the run there, each compile, suite and
-test from what it prints: cargo test's tests by when they ended, nextest's by their own times) and
+(its waits for a slot, a measurement turn and the test Mac to publish alone, the slot it took, each
+compile, suite and test from what it prints: cargo test's tests by when they ended, nextest's by their own times) and
 every cargo build through tools/dev/bin/cargo (in a worktree: its wait for the shared folder, a
 check's hold of it (a `cargo` span of its own, its wait and its `held` time), the reset of the units
 tied to another checkout, the build with each crate compiled from cargo's `--timings` report, which
@@ -542,9 +541,7 @@ after), keeping its own lines before and after, so a phase is recorded once, und
 and runs. A span started inside another's (a cargo in a check's part) is part of it: each job exports
 its id as `SCENIC_DEVJOB_PARENT`. A run of its own says who ran it: its checkout, branch, commit,
 task (`SCENIC_TASK`, else the latest `#<n>` in the branch's commits since main) and whether an agent
-did (Claude Code's `CLAUDECODE`). A span is on the Mac it ran on (#1086): remote-tests.sh's run on
-the test Mac and its compiles, suites and tests are that Mac's; the job says the test Mac's name
-(`ran_on`) as soon as its run starts there.
+did (Claude Code's `CLAUDECODE`). A span is on the Mac it ran on (#1086): the one that recorded it.
 - The scripts record through `tools/dev/devjob.zsh` (`dj_start`, `dj_end`, `dj_span`, `dj_attr`,
   `dj_wrap`) and `tools/dev/devjob.py` (`wrap`: a command run as a span, its output passed on as it
   comes and read after; `sampler`). Each event is a JSON line appended to this Mac's spool,
@@ -575,63 +572,29 @@ send and its end of a gone span) and devjob.zsh's events, whatever the names hol
 
 ## Tests on the test Mac (#442, 19 Oct)
 
-check.sh's `tests` part and publish.sh's nextest suite run on the test Mac through
-`tools/app/remote-tests.sh <key> <tree> <command>` (tracked). Key: check.sh's is the worktree's
-folder name and `.check` (`main-checkout.check` for the main checkout), an agent's own runs' the
-worktree's folder name, `publish` for publish's snapshot. check.sh's own key (#1524): one shared with
-the agent's runs kept #1076's check 490 s behind its agent's 22-min run. Both of a worktree's keys
-are its own for the disk rule and the drop below.
-- One run per key at a time: a lock on the test Mac (`~/scenic-check/<key>/.busy`, naming this Mac, the
-  process, its start time and a nonce), taken before the copy and held to the end. A second run of
-  the same key prints "key … is in use … waiting" and waits (30 min, then refuses: below). A lock whose
-  process on this Mac is gone (or is another process under a reused PID), or older than 6 h, is
-  taken over.
-- The copy: the tree's tracked and untracked-not-ignored files and symlinks (uncommitted edits
-  included) rsync into `~/scenic-check/<key>/src`; files and symlinks not in that list, then empty
-  folders, are deleted there. Once the run has a slot, that copy goes into the slot's build folder
-  (below), whatever else was there deleted. Both by content (`--checksum`), times not kept (#983): a file written is
-  dated when it arrives, after every build in that folder, so cargo rebuilds it; one whose
-  content is there already is left alone, its crate not rebuilt. (Kept times let a file edited
-  during a run arrive at the next dated before that run's build: cargo took it for built and the
-  next run tested the old binary.) Costs ~0.1-0.5 s a run over `-a` (the 46 MB tree, M1
-  to M4), ~0.3-0.8 s on a cold copy (~4 s with `-a`). Tested by
-  `tools/app/test/remote-tests.zsh`: a toy crate, an edit dated back, and a real `cargo test` of a crate over a dependency, whose test
-  passes only on its own tree's value, in one folder: two trees taking turns, a dependency edited keeping its size, then its date too,
-  a file back to an earlier version with an older date, a module moved, a source a test overwrote. The same turns with times kept fail it (#983's bug).
-- The build folders are the slots', not the keys' (#969): `~/scenic-check/.build/<slot>/{src,target}`,
-  one per test slot, the same paths whichever tree comes, kept between runs. A key takes the slot it
-  last used if it is free (a `<worktree>.check` key with none yet, its worktree's key's: where its agent
-  last built), else the least recently used. rustc's incremental state holds only for
-  the folder it was made in, so a folder per key compiled every workspace crate anew at a key's first run;
-  here a run compiles what differs from the slot's last tree, publish's too. The target is set by
-  `~/scenic-check/.build/<slot>/.cargo/config.toml`, not CARGO_TARGET_DIR (sccache hashes every CARGO_*
-  variable, so a value per folder missed the cache: 0 % Rust hits on the mini, #887); rustc
-  through the test Mac's sccache, third-party crates for an emptied folder. A folder held 7.1-7.9 GB
-  through the runs measured below, with a variant of the crates a package set without pipeline changes the
-  features of. Cargo never deletes what it built, so it can grow as dependencies change (a key's folder kept for
-  publishes reached 14 GB); only the room rule below removes one, and never the one a run is building in.
-- A slot is its build folder's lock: mkdir takes it, and it's freed only once nothing the run started is
-  left. As a run ends or is stopped, its process group goes first (TERM, 15 s, then KILL; nextest stops the tests, each in a group of its own, within 10 s); a run killed outright has
-  its watcher do that, and the next run takes the slot only when the group is gone. A run whose slot isn't its own at the end gives no result.
-  Tests: `remote-tests.zsh`, `remote_main` itself in a fake home (each of these, five runs at once on three slots). The dev job sampler
-  leaves the group as it starts (it's the Mac's, not the run's).
-- The run: its command at the default QoS, its builds below it (#1583: rustc at utility priority,
-  `taskpolicy -c utility`, as the pool's jobs, through RUSTC_WRAPPER, `~/scenic-check/.rustc-utility`,
-  which runs the test Mac's sccache; the build scripts cargo runs, build.rs programs, not wrapped:
-  at the command's QoS; a run on the test Mac itself too, which before built at the default QoS, so
-  faster alone, about 1 / 0.65 by the spinners below, not measured on a build; the test Mac's agent's
-  loop, the lead's on the mini only, now meets tests at its own QoS), 8192 open files, `mise env` of the tree, with this side's exported RUST_LOG,
-  RUST_BACKTRACE, RUST_TEST_THREADS, RUST_MIN_STACK, CARGO_TERM_COLOR, CARGO_INCREMENTAL,
-  CARGO_BUILD_JOBS, CARGO_PROFILE_*, NEXTEST_* and SCENIC_*. Both sides print their rustc, cargo
-  and nextest versions and whether the NAS is mounted. A stopped run is stopped on the test Mac too.
+The test Mac is the M1 (`MacBook-Pro-de-Brandon`), the PM's own Mac, where every agent works, so a
+test run is in the agent's own tree on this Mac: nothing is copied or sent anywhere. check.sh's
+`tests` part and publish.sh's nextest suite run through `tools/app/remote-tests.sh <key> <tree>
+<command>` (tracked), which bounds how many run at once. Key: check.sh's is the worktree's folder
+name and `.check` (`main-checkout.check` for the main checkout), an agent's own runs' the worktree's
+folder name, `publish` for publish's snapshot; a key names its run in its slot and on the dev jobs
+page.
+- The run: its command in the tree given, at the default QoS, its builds below it (#1583: rustc at
+  utility priority, `taskpolicy -c utility`, as the pool's jobs, through RUSTC_WRAPPER,
+  `~/scenic-check/.rustc-utility`, which runs this Mac's sccache; the build scripts cargo runs,
+  build.rs programs, not wrapped: at the command's QoS), 8192 open files, `mise env` of the tree,
+  its stdin closed. It builds in this Mac's shared build folder (tools/dev/bin/cargo, "One build
+  folder per Mac"). It prints this Mac's rustc, cargo and nextest versions and whether the NAS is
+  mounted. Its exit status is the command's. A stopped check.sh stops it with the rest of its tests
+  part's process group (#1580).
 - The test Mac's capacity (#1539): as many runs at once as it has slots, the rest queued (30 min, then
   refused), each with its share of the cores as test threads (`NEXTEST_TEST_THREADS` and
-  `RUST_TEST_THREADS`): the checks' runs together stay within its cores. Every run takes a slot: a
-  check's, an agent's own key's, and one on the test Mac itself (#1563: there remote-tests.sh runs
-  the command in its own tree, no copy, but in a slot and with its share, freed as it ends). The slots: one per 4 cores
-  and per 12 GB of memory, the fewer (the M4, 14 cores and 48 GB: 3 slots), or as
-  `~/scenic-check/capacity` on the test Mac sets them (lines `slots=<n>`, `threads=<n>`,
-  `publish_threads=<n>`, `publish_wait=<minutes>`, `measures=<n>`, any of them, each
+  `RUST_TEST_THREADS`): the checks' runs together stay within its cores. Every run takes a slot
+  (`~/scenic-check/.slots/<n>`, naming its process and its start time; freed as it ends, by a signal
+  too; a gone process's slot is freed by the next run that tries it). The slots: one per 4 cores
+  and per 12 GB of memory, the fewer (the M1, 10 cores and 16 GB: 1 slot, so one check's tests at a
+  time beside publish's slot), or as `~/scenic-check/capacity` sets them (lines `slots=<n>`,
+  `threads=<n>`, `publish_threads=<n>`, `publish_wait=<minutes>`, `measures=<n>`, any of them, each
   a whole number from 1 to 999; spaces, CRs and `#` comments left out; a key given twice, the last
   read; read by each run as it starts, and each line it doesn't take, or a key given again, printed
   with its value; a folder or unreadable file in its place said, and the capacity derived).
@@ -641,105 +604,85 @@ are its own for the disk rule and the drop below.
   then refused), holding no slot meanwhile, so the checks go on beside the one that runs, within the
   slots, and publish's tests never wait for one that waits. Behind publish's run a measurement run
   takes no turn, as no run takes a slot (said at once and every 5 min, that wait not counted in its
-  30 min). The turn
-  (`~/scenic-check/.slots/m<n>`) is freed with the run's slot, a gone run's as a gone slot is. Its
-  line says it ("…; a measurement run, turn 1 of 1)"); the dev jobs page shows the wait as "a
-  measurement turn" and the turn on the run (`measure`). A measurement run under way when publish's
-  starts goes on to its end, as a check does, and publish's tests wait for it. The turns hold only
-  for runs from branches with #1575 (the test Mac's side is sent with each run): an older branch's
-  measurement run takes a slot alone.
+  30 min). The turn (`~/scenic-check/.slots/m<n>`) is freed with the run's slot, a gone run's as a
+  gone slot is. Its line says it ("…; a measurement run, turn 1 of 1)"); the dev jobs page shows the
+  wait as "a measurement turn" and the turn on the job (`measure`). A measurement run under way when
+  publish's starts goes on to its end, as a check does, and publish's tests wait for it.
   A run's share is of the cores the pool's jobs leave (#1563): they run at utility priority and the
   tests above it, so a share past those cores would take theirs. The pool's busy cores are read from `ps` as
   the run starts (the `%cpu` of the Mac's `scenic agent` process and every process under it, a
   decaying average over about a minute; read only), and a check's threads are those cores left over
   the check slots taken as the run starts, its own too, and over the two threads each test takes
   (RAYON_NUM_THREADS 2), within what the other live runs' tests take (each slot's `cores` file, a
-  slot without one a slot's share), rounded down, one at least (14 cores: alone 7 test threads; a
-  run starting beside it 1, beside one of 2, 3). A run keeps its threads to its end, so one coming
-  later gets what is left. Sized by every slot instead, a lone check's tests (#1582's set at
-  333bb3898, 21 Nov, the M4 otherwise quiet) took 170-176 s at 2 test threads against 81-92 s at 5.
-  That bounds the tests (#1583):
+  slot without one a slot's share), rounded down, one at least (the M1's 10 cores, no pool: 5 test
+  threads; 14 cores: alone 7, a run starting beside it 1, beside one of 2, 3). A run keeps its
+  threads to its end, so one coming later gets what is left. Sized by every slot instead, a lone
+  check's tests (#1582's set at 333bb3898, 21 Nov, a 14-core Mac otherwise quiet) took 170-176 s at 2
+  test threads against 81-92 s at 5. That bounds the tests (#1583):
   every slot's at once, a test's own threads counted, stay within the cores the pool's jobs leave,
   so they outrank the jobs only there (a share past it would starve the jobs, and the next run would
   read their CPU as fewer busy cores and take more). A caller's own `NEXTEST_TEST_THREADS` and a
   capacity file's `threads=` stand outside that bound.
-  Lowered, the build folders of the slots above go at the next run, but one a live run holds: a
-  slot whose run is gone is freed first, as when a slot is taken. Publish's run (key `publish`, publish.sh's alone: it
-  is refused without SCENIC_PUBLISH) has a slot of its own besides, slot 0 with its own build folder,
-  and the test Mac to itself (#1563): it never waits for a slot behind a check, and its build starts
-  at once; while slot 0 is held no other run starts (it says "the test Mac is publish's run's (slot 0 since …): waiting for
-  it to end", that wait not counted in its 30 min), and publish's run takes every check slot as it
-  frees, so a run from a branch without #1563 waits too (every version since #969 takes a slot). Runs
-  under way when it starts go on to their end, and its tests wait for them: its command builds first
-  (`cargo nextest run --no-run`), then runs `$SCENIC_TEST_MAC_ALONE`, which waits until every check
-  slot is publish's (saying, at once and each minute, which runs it waits for: slot, key, since when),
-  then prints the test threads its tests take: the cores the pool's jobs leave then, half of them at
-  least (the lead counts at most half a Mac's cores as busy outside the pool:
-  `coord::sched::outside_cores`), or `publish_threads=` as set; past `publish_wait` (30 min by
-  default) its tests go on beside what is left, saying so. Those threads are held from the pool's
-  jobs there (#1570): it writes `test-hold.json` in the test Mac's agent's folder (`{cores, pid,
-  at}`, the run's process; none on a Mac with no agent's folder, said), and the agent keeps those
-  cores free of its jobs as it keeps the owner's in-use share (docs/pool.md §7.1, Publish's tests'
-  hold): its jobs' threads lowered to the cores left at once, a job starting there on them, the
-  lead's grants there counting them out, no job stopped or refused. So a test's own threads
-  (RAYON_NUM_THREADS) are two: its share of the cores held is one. The hold goes as the run ends,
-  by a signal too (`free_mine`); a run killed outright leaves a file whose process is gone, which
-  holds nothing. Its line says it ("… N test threads (…), held from the pool's jobs (<file>), 2 a
-  test"). A run can't yield mid-test instead: a
-  stopped test's clock goes on, so nextest's bound and the tests' watchdogs fire as it resumes, and
-  nextest has no hold between tests its timer doesn't count. Its slots are freed with slot 0 as it
-  ends, by a signal too; killed outright, they name a gone process and the next run frees them. The
-  dev jobs page shows the wait as "the test Mac to publish alone" under publish's run, with the pool's
-  cores and the threads taken, and a run's wait behind it as "a test-Mac slot". Each
-  run says its slot, the slots and its threads, and where each was set ("on the test Mac … slot 2 of
-  3, 3 test threads …; capacity: slots derived: …; threads derived: …; the pool's jobs keep … cores
-  busy"); the dev jobs page records them on the run (`slots`, `threads`). The capacity holds only for runs from branches with #1539:
-  the test Mac's side of the script is sent with each run, so a branch not rebased onto it still
-  runs in 3 slots, with nextest's own threads (every core).
+  Publish's run (key `publish`, publish.sh's alone: it is refused without SCENIC_PUBLISH) has a slot
+  of its own besides, slot 0, and the test Mac to itself (#1563): it never waits for a slot behind a
+  check, and its build starts at once; while slot 0 is held no other run starts (it says "the test
+  Mac is publish's run's (slot 0 since …): waiting for it to end", that wait not counted in its 30
+  min), and publish's run takes every check slot as it frees. Runs under way when it starts go on to
+  their end, and its tests wait for them: its command builds first (`cargo nextest run --no-run`),
+  then runs `$SCENIC_TEST_MAC_ALONE`, which waits until every check slot is publish's (saying, at
+  once and each minute, which runs it waits for: slot, key, since when), then prints the test
+  threads its tests take: the cores the pool's jobs leave then, half of them at least (the lead
+  counts at most half a Mac's cores as busy outside the pool: `coord::sched::outside_cores`), or
+  `publish_threads=` as set; past `publish_wait` (30 min by default) its tests go on beside what is
+  left, saying so. Those threads are held from the pool's jobs there (#1570): it writes
+  `test-hold.json` in this Mac's agent's folder (`{cores, pid, at}`, the run's process; none on a
+  Mac with no agent's folder, said), and the agent keeps those cores free of its jobs as it keeps
+  the owner's in-use share (docs/pool.md §7.1, Publish's tests' hold): its jobs' threads lowered to
+  the cores left at once, a job starting there on them, the lead's grants there counting them out,
+  no job stopped or refused. So a test's own threads (RAYON_NUM_THREADS) are two: its share of the
+  cores held is one. The hold goes as the run ends, by a signal too (`free_mine`); a run killed
+  outright leaves a file whose process is gone, which holds nothing. Its line says it ("… N test
+  threads (…), held from the pool's jobs (<file>), 2 a test"). A run can't yield mid-test instead:
+  a stopped test's clock goes on, so nextest's bound and the tests' watchdogs fire as it resumes,
+  and nextest has no hold between tests its timer doesn't count. Its slots are freed with slot 0 as
+  it ends, by a signal too; killed outright, they name a gone process and the next run frees them.
+  The dev jobs page shows the wait as "the test Mac to publish alone", with the pool's cores and
+  the threads taken, and a run's wait behind it as "a test-Mac slot". Each run says its slot, the
+  slots and its threads, and where each was set ("running here (this is the test Mac; load …, slot
+  1 of 1, 5 test threads; capacity: slots derived: …; threads derived: …; the pool's jobs keep …
+  cores busy"); the dev jobs page records them on the job (`slot`, `slots`, `threads`, `load`).
   A caller's own `NEXTEST_TEST_THREADS` or `--test-threads` stands. Builds aren't shared out: cargo
-  builds with every core, below every run's tests (a check's compile is most of its time on the test
-  Mac, and its tests are what time out). On 20 Nov three runs of 14 test threads each, the plan
-  tests' own threads and the builds beside them put the M4's load at 108-229 on 14 cores, and tests
-  of 14-17 s alone timed out at 3 min.
-  Builds below tests (#1583, measured 21 Nov on the M4 beside live checks): QoS orders the CPU there,
-  nice doesn't (14 spinners a side for 15 s: nice 0 against nice 20 split the cores evenly at utility
-  and at the default QoS; the default QoS against utility took 27 to 1; utility alone did 0.65 of
-  the default's work; background or DARWIN_BG left a lone build 2-5 % of utility's). One check's
-  tests (#1582's agentcore, pipeline and jobrt set) beside another slot's agentcore build: with
-  both at nice 20 utility, tests 134-181 s alone and 187-331 s beside (median 294); with the build
-  at utility and the tests at the default QoS, 81-85 s alone and 78-126 s beside (median 83); with
-  CARGO_BUILD_JOBS 5 (cores / slots) instead, 96-128 s alone and 98-236 s beside (median 218). The
-  build beside the tests: medians 155, 142 and 122 s; alone, six builds each, the variants alternated, medians 94, 80
-  and 84 s. No TIMEOUT in any. So builds go through `low_builds` (above), and CARGO_BUILD_JOBS
-  stays the caller's. (Those runs took 5 test threads a slot, as the capacity gave then; it sizes them by the slots taken since, above.)
-- The result: the test Mac's side ends with a status line (read, not shown); the exit status is the
-  command's. Without one (connection lost, no tree, no slot) the run is refused.
-- Connecting never hangs (#637): a fresh ssh asks the ssh agent (1Password), which, locked, waits
-  for an approval for ever. The probe (a fresh connection) has 20 s (`SCENIC_TEST_PROBE_S`, a test's shorter), the lock calls 60 s, and the run
-  must print its first line (`remote-tests: connected to the test Mac`, at once) within 120 s; past a bound it is refused, saying why.
-- Runs here instead only on the test Mac itself (the M4 since 31 Oct; publish runs on the mini, so
-  its suite goes to the M4: in a slot there, above) and when the PM asks for the run here: `SCENIC_CHECK_LOCAL=1` (also
-  `SCENIC_TESTS_LOCAL=1`), or its `.claude/tests-local` ("Where a test run goes", above).
-- **Refused** otherwise, whatever keeps the run from the test Mac (the owner's rule: tests run on
-  the M4; task #668's review found a run here in its place passing check.sh with nothing in its
-  summary): no connection within the bounds, the key's lock or a slot not had within 30 min, the
-  copy failing, a run ending without a result, a tree with `data/build` (ignored test data the copy
-  wouldn't carry), a path with a newline, a tree that isn't a git checkout (no files to send). It
+  builds with every core, below every run's tests (a check's compile is most of its time, and its
+  tests are what time out). On 20 Nov three runs of 14 test threads each, the plan tests' own
+  threads and the builds beside them put a 14-core Mac's load at 108-229, and tests of 14-17 s
+  alone timed out at 3 min.
+  Builds below tests (#1583, measured 21 Nov on a 14-core Mac beside live checks): QoS orders the
+  CPU there, nice doesn't (14 spinners a side for 15 s: nice 0 against nice 20 split the cores
+  evenly at utility and at the default QoS; the default QoS against utility took 27 to 1; utility
+  alone did 0.65 of the default's work; background or DARWIN_BG left a lone build 2-5 % of
+  utility's). One check's tests (#1582's agentcore, pipeline and jobrt set) beside another slot's
+  agentcore build: with both at nice 20 utility, tests 134-181 s alone and 187-331 s beside (median
+  294); with the build at utility and the tests at the default QoS, 81-85 s alone and 78-126 s
+  beside (median 83); with CARGO_BUILD_JOBS 5 (cores / slots) instead, 96-128 s alone and 98-236 s
+  beside (median 218). The build beside the tests: medians 155, 142 and 122 s; alone, six builds
+  each, the variants alternated, medians 94, 80 and 84 s. No TIMEOUT in any. So builds go through
+  `low_builds` (above), and CARGO_BUILD_JOBS stays the caller's.
+- On a Mac that isn't the test Mac, the run goes only when the PM asks for it there:
+  `SCENIC_CHECK_LOCAL=1` (also `SCENIC_TESTS_LOCAL=1`), or its `.claude/tests-local` ("Where a test
+  run goes", above); then in the tree given, in no slot. **Refused** otherwise (the owner's rule:
+  tests run on the test Mac; task #668's review found a run elsewhere in its place passing check.sh
+  with nothing in its summary), and refused too with no slot or measurement turn within 30 min: it
   runs nothing and prints `remote-tests: NOT RUN: <why>. …`, exit 3: check.sh's tests part and
   publish's suite fail with that line.
-- Disk on the test Mac (#912): before a run, other keys' folders go until the test Mac has its
-  agent's room target free (`room-target.json` in its agent's folder, set from the menu bar) plus
-  what the run needs (its build folder; an empty one, the largest there): first those
-  whose worktree is gone (a worktree's key records its origin, the calling Mac and repo; each run
-  sends that repo's worktrees), then the least recently used, then the other slots' build folders,
-  least recently used first. Never a locked key (a lock younger
-  than 6 h) nor a slot in use; a folder is removed by taking its lock or slot first. The sweep also drops a removed
-  worktree's keys (`remote-tests.sh --drop <key>`: `<key>` and `<key>.check`). Tests: `tools/app/test/remote-tests.zsh`.
-fmt, clippy, guards, web, swift and python stay on this Mac.
+- Tests: `tools/app/test/remote-tests.zsh` (check.sh's `shell` part): the capacity and its file, the
+  pool's jobs, a run in its slot with its share and its builds below its tests, runs at once within
+  the slots, publish's run alone and its hold, measurement turns, a gone run's slot freed and a
+  live one's kept, and a run off the test Mac refused or run there as the PM asked.
+fmt, clippy, guards, web, swift and python run on this Mac too, outside the slots.
 
 ## A test that can't flake (#662, 25 Oct)
 
-The suite runs as many at a time as the test Mac's slots (three on the M4; none beside publish's tests, #1563), beside builds (at utility priority, below the tests: #1583) and the pool's jobs: what takes milliseconds
+The suite runs as many at a time as the test Mac's slots (one on the M1; none beside publish's tests, #1563), beside builds (at utility priority, below the tests: #1583) and the pool's jobs: what takes milliseconds
 idle takes seconds there. Every flaky test so far measured that machine. The way to write a test
 that can't is the shortest one, in `store::testkit` (test builds only; other crates' tests get it
 through their dev-dependency on store, `features = ["testkit"]`):
@@ -801,8 +744,7 @@ through their dev-dependency on store, `features = ["testkit"]`):
   listeners kept for the next on it (`coord::KEPT`), and refuses a listen anew on any other but
   port 0 (#914); no
   `.local` names (`net::urls` gives 127.0.0.1 in tests).
-- **Never a live program's port (#906):** the tests run on the Macs beside the live agent (the
-  mini runs check.sh's remote tests and publish's suite), and a test listening on 127.0.0.1:8090
+- **Never a live program's port (#906):** the tests run beside the test Mac's live agent, and a test listening on 127.0.0.1:8090
   took the agent's jobs' connections. `store::spawn::POOL_PORTS` (the coordinator's 8090, the
   map's 7311, the dev tools app's 8077): a test program's `store::spawn::listen` on one panics, and
   `tools/app/guards.sh` refuses test code naming one on a loopback or wildcard address (or
@@ -819,11 +761,11 @@ wait's own watchdog under a minute (`Instant::now() + 20 s`, a loop on `elapsed(
 
 `WATCHDOG` is checked between looks: a look that never returns (a call blocked in the kernel, a
 lock never let go) defeats it. So nextest bounds every test itself (`.config/nextest.toml`, read by
-check.sh's and publish's `cargo nextest run`, here and on the test Mac): SLOW each minute, ended
+check.sh's and publish's `cargo nextest run`): SLOW each minute, ended
 (SIGTERM, 10 s, SIGKILL) and failed as TIMEOUT at 3 min, over `WATCHDOG` (2 min), so a waiting test
 fails itself first, saying what for. That bound is the guard on the budget below: a test over it
 fails, and is never given more. `cargo test` runs have no such bound.
-- **The budget (owner, 10 Nov): every test under 10 s alone on the M4 unloaded.** The bound is
+- **The budget (owner, 10 Nov): every test under 10 s alone on the test Mac unloaded.** The bound is
   that with room for the loaded test Mac (three suites at nice 20 beside builds): over 8-10 Nov's
   runs (the dev jobs' test spans) a test took up to 4 times its time alone at the median, 7 times at
   the 90th percentile. A test past the budget is made smaller, never given time: one that reruns a
@@ -833,7 +775,7 @@ fails, and is never given more. `cargo test` runs have no such bound.
   `#[ignore]`d, run by hand through tools/app/remote-tests.sh (`cargo nextest run -p <crate>
   --run-ignored only <its full path>`, docs/nas-access.md §3); one waiting on a timer it doesn't claim (a beat's
   period, a deadline, a poll) is given a test's own short one (`beat::Handle::tick_every`,
-  `nasread::fake::Hung::deadline`, a coordinator's `Shared::headers_max_ms`, `SCENIC_TEST_PROBE_S`),
+  `nasread::fake::Hung::deadline`, a coordinator's `Shared::headers_max_ms`),
   every timer scaled together, so the margin between what is measured and what would show a
   failure stays as it was (the beat's tests: a gap allowed of 1.5 s against a hung call held 2.5 s,
   as 11.5 s against 20 s before; a 1-s hold under a 3.5-s gap allowed had proved nothing). Every assertion stays: what the smaller test still proves, and how, is said in its comment.
@@ -844,8 +786,7 @@ fails, and is never given more. `cargo test` runs have no such bound.
   `RAYON_NUM_THREADS`, the run's cores (less the pool's jobs) over its test threads, two at least
   (a test's parallel code runs parallel, as the code it tests does), which rayon's pools in the code
   under test and the plan tests' own threads (`case_threads`) take (a caller exporting its own keeps
-  it; without it, at most 4). On the M4 that is 2 in every run: a check's 14 cores / 3 slots = 4 over
-  5 test threads, under 1 before the floor; publish's tests' are 2 as set (their cores held from
+  it; without it, at most 4). It is 2 in every run: a check's as its share sets it; publish's tests' are 2 as set (their cores held from
   the pool's jobs are as many as their test threads: above, Tests on the test Mac). Nextest already runs a test a
   thread: in publish's run 14 tests at once of 14 threads each had put the M4's load at 64-147 with
   nothing else on it, and the plan tests ran about 10 times their time alone (the 20 Nov 11:24
@@ -860,7 +801,7 @@ fails, and is never given more. `cargo test` runs have no such bound.
   of the last publishes' suites (from the dev job records: each test's median there, those at or over
   the budget, the slowest few, less those measured under it in the last few measures, so the measures
   go on down the list), each run alone (`--test-threads 1`, with the threads a test takes on an
-  idle M4: `RAYON_NUM_THREADS` at every core, not a test's share in a suite) in publish's slot on the test Mac, on the
+  idle test Mac: `RAYON_NUM_THREADS` at every core, not a test's share in a suite) in publish's slot on the test Mac, on the
   build the suite just made, within a bound of its own (its run stopped past it, by its PID, what it
   timed kept); any over the budget is flagged on the dev job dashboard (its "Test budget", the latest
   measure) and in publish's output, never failing it. Its settings, each shown with the measure, are
@@ -1016,7 +957,7 @@ test's (#1397). A button the Pause checks can't find is a failed check, the run 
   tap without a jump (never Set); the map (#685: in its own panel, published tiles drawn only for a step soloed, a step's legend item soloing it while hovered and holding it on a click or tap, its published tiles painted by age; the age controls' timeline, mark labels never overlapping, a mark hovered lighting its tiles, the range inputs' swap and one-span rule; `--catalogs FILE` answers `/api/catalogs` from `scenic catalogues > FILE`, `--width W --scheme dark|light --only-map` for its screenshots). At 720 px or wider (`--width`) the "no text cut off" check is skipped: a desktop keeps labels on one line, ellipsis and all (#617). `--agent H:P` reads another Mac's agent (the lead's, for its forecast's queue: an agent before #685 is asked a Mac at a time). `--member NAME --tocome FILE` checks a member's queued tiles (#622). `--job-id ID` checks job ID's page (#1105; `--agent` the lead's, which keeps the spans; `--job FILE` answers every job's view from FILE, `--timings FILE` its step's records, which a lead before #1105 refuses a page): no sideways scroll, no console errors, `chrome-job.png`, a span tapped (clicked, its card hovered, at a desktop's width) shows its log lines, a pinch zooms its timeline, the times' button kept across a reload. `--flag KIND:MAC:SAID` gives the lead's status that flag too (#1158), the Overview's alerts checked for it (`chrome-flag.png`); `--notice WHAT:WHY` a notice (#1136), the Overview's alerts checked for its line (`chrome-notice.png`). One PASS/FAIL line a check, exit 1 on a FAIL. The other Macs'
   live/settings calls fail from this test origin (CORS) or when away: counted on an INFO line.
   Chrome (tools/dev/chrome.mjs, as shot.mjs's: over its debugging pipe) is its own child, killed by PID; its profile is a temp folder, deleted.
-- `tools/dev/safari-sim.sh [out-dir] [device]` (~1.5 min; this M1 only, the M4 has no simulators):
+- `tools/dev/safari-sim.sh [out-dir] [device]` (~1.5 min; this M1 only):
   boots the simulator (default iPhone 18 Pro), opens each tab in Mobile Safari and saves
   `safari-<tab>.png` (`xcrun simctl io`), and with `SCENIC_SIM_JOB=<id>` (`SCENIC_SIM_AGENT=<lead:8090>`) that job's page (`safari-job.png`), with `SCENIC_SIM_FLAG=<kind:mac:said>` the server's `--flag`, then shuts the server down and the simulator if it booted it (one already running, someone's, stays), on any exit. `simctl openurl` may say
   "Operation timed out" while Safari starts; the page opens anyway. For touch, set

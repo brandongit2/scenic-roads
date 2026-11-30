@@ -82,7 +82,7 @@ stop "an empty live file" $nopass
 nospan
 
 # The PM's hold.
-print "the M4 is overloaded: no runs until 15:50" > $r/.git/hold-runs
+print "the test Mac is overloaded: no runs until 15:50" > $r/.git/hold-runs
 stop "a stop while the PM holds runs" pass
 rm $r/.git/hold-runs
 
@@ -91,7 +91,7 @@ rm $r/.git/hold-runs
 msg() { print -r -- ',"last_assistant_message":"'$1'"' }
 stop "blocked on a task" pass aaa "$(msg 'Its guard fails until #1548 lands.\n\nBlocked on #1548.')"
 stop "waiting for a task" pass aaa "$(msg 'Waiting for #1548 to merge')"
-stop "blocked on something named" pass aaa "$(msg 'Report:\n- **Blocked on:** the M4 is away (no ssh).')"
+stop "blocked on something named" pass aaa "$(msg 'Report:\n- **Blocked on:** the test Mac is away.')"
 stop "a message naming no blocker" $nopass aaa "$(msg 'All done; the report follows.')"
 stop "a task named, not as a blocker" $nopass aaa "$(msg 'Done: #1576 and #1577 are built.')"
 stop "a wait with nothing named" $nopass aaa "$(msg 'I am waiting.')"

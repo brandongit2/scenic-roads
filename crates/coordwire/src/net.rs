@@ -477,7 +477,7 @@ mod tests {
             "192.168.1.20:8080",
             "mac.tail1.ts.net",
             "mac.tail1.ts.net:8443",
-            "Brandons-MacBook-Pro.local:8080",
+            "Mac-mini-de-Brandon.local:8080",
             "macbookpro:8080",
             "fe80::1",
         ] {

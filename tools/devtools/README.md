@@ -60,12 +60,11 @@ suite and test, and every cargo build through `tools/dev/bin/cargo` (builds, cli
 (`tools/dev/devjob.zsh` and `devjob.py`, tools/dev/testing.md, "Dev jobs"); this app keeps and shows
 them.
 
-- **Where it ran (#1086):** a span's Mac is the one it ran on. A test-Mac run (`run`, its `ran_on`)
-  and its compiles, suites and tests are the test Mac's; the `tests` job holding it is the Mac's it
-  started on, its `ran_on` naming the test Mac as soon as the run starts there (`rerun_here` when it
-  ran here after all). The API reads each span `on` the Mac it ran on: a tests job whose run is on the
-  test Mac shows on that Mac, "started on the M1 Pro, ran on the M4 Pro"; one run here stays on its
-  own.
+- **Where it ran (#1086):** a span's Mac is the one it ran on. The recorders write every span on the
+  Mac that runs it; records kept from before the test Mac was the PM's own Mac hold runs sent to
+  another Mac (`run`, its `ran_on`, the `tests` job holding it naming it too, `rerun_here` when it
+  ran here after all), and the API reads each such span `on` the Mac it ran on: "started on the M1
+  Pro, ran on the M4 Pro".
 - **Its form** (`PRAGMA user_version`) is 2 (the runs and the tests jobs indexed by when they
   ended, so a timeline's reads never go further back than its range); any other form is refused.
 - **What a run is:** a tree of spans (`jobs.db`'s `spans`): each a kind, a name, its Mac, its start
@@ -73,8 +72,9 @@ them.
   how, `skip`, `reuse`) and attributes (a run of its own: its checkout, branch, commit, task, whether
   an agent ran it; a cargo's command and purpose; a wrapped command's exit, CPU and largest
   process's memory; a test-Mac run's Mac, load and CPU). Kinds: `check` with a `part` each, `publish`
-  with a `step` each, `tests` (a remote-tests.sh run) with its `wait`s (the test Mac's key, a slot),
-  `copy`, `run` on the test Mac, `compile`s, `suite`s and `test`s; `cargo` with its `wait` for the
+  with a `step` each, `tests` (a remote-tests.sh run) with its `wait`s (a slot, a measurement turn,
+  the test Mac to publish alone), `compile`s, `suite`s and `test`s (older records also a `copy` and
+  a `run` on the test Mac); `cargo` with its `wait` for the
   shared build folder, `reset` (the units tied to another checkout), `build` and each `crate` compiled
   (cargo's `--timings` report), each test binary run as a `suite`, a `program` run; and in any of
   them, each `phase` the job said in its `progress:` lines (#1538: a long test's own stages, under
@@ -82,7 +82,7 @@ them.
   "Where its time went" shows its first 150 rows, then a "show all".
 - **Each Mac's load** (1-minute load average), memory free (`kern.memorystatus_level`, %) and swap
   used, every 10 s while any recorded job runs on it (`samples`), and its chip, memory and cores
-  (`macs`). The test Mac is sampled during its runs too (remote-tests.sh starts its sampler there).
+  (`macs`).
 - **The page** (`public/jobs/`): the runs on a timeline, a group a Mac (the one each ran on; a
   check's or publish's tests job on the test Mac too, opening its run), a lane a kind (a cargo
   measurement or backtest its own), each Mac's load and memory as heat strips under them; a run

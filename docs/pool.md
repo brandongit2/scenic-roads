@@ -445,7 +445,7 @@ cores (<k> kept from its jobs)`).
 **The memory floor** (`crate::agent::memfloor`, `crate::agent::memguard`): the memory a Mac keeps
 available whatever runs on it, as the room target keeps free disk. `scenic memory <GB>`, the build
 page's Settings row or the memory chart's line set it per Mac (`memory-floor.json`); `scenic memory
-off` clears it. Not set, an eighth of the Mac's memory (6 GB of the M4's 48, 4 of the mini's 32, 2
+off` clears it. Not set, an eighth of the Mac's memory (4 GB of the mini's 32, 2
 of the M1's 16). The floor is taken as set: no cap, reserve or footprint stands behind it.
 
 - **Available** (`sys::memory_available`) is what macOS hands out at no cost, plus what it frees by

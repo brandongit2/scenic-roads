@@ -23,7 +23,7 @@ found = []   # argument lists of cargo test / nextest runs
 WHERE = {"SCENIC_TESTS_LOCAL", "SCENIC_CHECK_LOCAL", "SCENIC_TESTS_LOCAL_FILE", "SCENIC_THIS_MAC", "SCENIC_TEST_MAC"}
 PM_ONLY = ("Only the PM lets tests run off the test Mac (SCENIC_TESTS_LOCAL, SCENIC_CHECK_LOCAL, SCENIC_THIS_MAC, SCENIC_TEST_MAC, "
            "its .claude/tests-local): run tools/dev/check.sh, or tools/app/remote-tests.sh <a key of your own> <your worktree> "
-           "'cargo nextest run -p <crate> <filter>', which send the tests to the test Mac. If it is away, say so in your report.")
+           "'cargo nextest run -p <crate> <filter>', which run the tests on the test Mac within its capacity.")
 WRITERS = {"touch", "rm", "mv", "cp", "ln", "tee", "install", "ditto", "rsync", "truncate", "unlink", "mkdir"}
 INTO_MARKER = re.compile(r">[>|!]?\s*\S*tests-local")   # (a redirection into it, outside quotes)
 def scan(text, depth=0):
@@ -102,18 +102,17 @@ def scan(text, depth=0):
 scan(cmd)
 
 # --- Where the run goes (tools/dev/agent-rules.md, "Where things run": tests run on the test Mac, #1398). The runs
-# found are cargo's own, here; a run through the remote runner (tools/dev/check.sh, tools/app/remote-tests.sh '<cargo
-# test …>', an ssh to the test Mac) holds its cargo in a quoted argument, which is not scanned, so it is never
-# found; a --no-run builds only, and no check here is about builds. The test Mac and the PM's override: tools/app/test-mac.zsh's is_test_mac and
+# found are cargo's own, here; a run through the test runner (tools/dev/check.sh, tools/app/remote-tests.sh '<cargo
+# test …>') holds its cargo in a quoted argument, which is not scanned, so it is never found; a --no-run builds only, and no check here is about builds. The test Mac and the PM's override: tools/app/test-mac.zsh's is_test_mac and
 # tests_local, asked with this hook's environment (Claude Code's: the PM's session, never an agent's command).
 found = [a for a in found if "--no-run" not in a]
 if found:
     lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "test-mac.zsh")
     def lib_says(fn): return subprocess.run(["zsh", "-c", "source \"$1\" && " + fn, "zsh", lib], env=dict(os.environ), capture_output=True, text=True).returncode == 0
     if not (lib_says("is_test_mac") or lib_says("tests_local")):
-        block("Tests run on the test Mac (the M4), not on this Mac: run tools/dev/check.sh in your worktree (it sends the affected tests there), "
-              "or tools/app/remote-tests.sh <a key of your own> <your worktree> 'cargo nextest run -p <crate> <filter>' (the cargo command one quoted argument; "
-              "it runs there on an exact copy of the tree). Only the PM lets tests run here, while the test Mac is away; if it is, say so in your report.")
+        block("Tests run on the test Mac (the M1, the PM's), not on this Mac: work there, and run tools/dev/check.sh in your worktree, "
+              "or tools/app/remote-tests.sh <a key of your own> <your worktree> 'cargo nextest run -p <crate> <filter>' (the cargo command one quoted argument). "
+              "Only the PM lets tests run here; if you can't reach the test Mac, say so in your report.")
 
 TAKES = {"-p","--package","--test","--bin","--features","-F","-j","--jobs","--target-dir","--manifest-path","--profile",
          "--example","--bench","--exclude","--target","--color","--message-format","-Z","--config","--partition","--retries",

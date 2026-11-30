@@ -13,10 +13,8 @@ network, and nothing is lost while the app is away: what wasn't sent is sent by 
       (cargo test's and nextest's), remote-tests.sh's phases; and, whatever --parse says, the
       phases the job says in `progress:` lines (`phase`, one open a source; a test's, with
       --nocapture, under its suite: a long test read by its own stages; inside another wrap, its
-      progress said while it ran is its own, the outer leaving it out: SCENIC_DEVJOB_OUTER). A span's Mac is the one it ran on: the
-      run on the test Mac and its compiles, suites and tests are that Mac's (its `ran_on`); the job
-      itself is this Mac's, which says the test Mac's name (ran_on) as soon as the run starts there.
-      A wrap of its own (no parent) writes its working folder beside its live file (WHERE), which
+      progress said while it ran is its own, the outer leaving it out: SCENIC_DEVJOB_OUTER). Every
+      span is this Mac's. A wrap of its own (no parent) writes its working folder beside its live file (WHERE), which
       report-guard.sh reads: a stop passes while one works in the agent's worktree.
   devjob.py sampler      (started by the first live span; one a Mac) every TICK_S: sends the spool,
       reads cargo's timing reports; every SAMPLE_S: the Mac's load, memory and swap, naming the live
@@ -216,9 +214,6 @@ NX_START = re.compile(r"^\s+Starting (\d+) tests? across (\d+) binar")
 NX_TEST = re.compile(r"^\s+(?:TRY \d+ )?(PASS|FAIL|FLAKY|SIGSEGV|SIGABRT|SIGKILL|SIGTERM|SIGBUS|ABORT|TIMEOUT|LEAK|LEAK-FAIL)\s+\[\s*([\d.]+)s\]\s+(?:\(\s*\d+/\d+\)\s+)?(\S+)\s+(.+?)\s*$")
 NX_SUMMARY = re.compile(r"^\s+Summary \[\s*([\d.]+)s\] (\d+) tests? run: (\d+) passed")
 RT = "remote-tests: "
-RT_KEY_WAIT = re.compile(r"^remote-tests: key \S+ is in use on the test Mac \((.*)\): waiting")
-RT_KEY_GOT = re.compile(r"^remote-tests: got key \S+ after (\d+) s")
-RT_COPIED = re.compile(r"^remote-tests: tree copied to the test Mac in (\d+) s \(this Mac's load ([\d.]+)\)")
 RT_SLOT_WAIT = re.compile(r"^remote-tests: the test Mac(?:'s (?:\d+ test slots are|publish slot is) taken| is publish's run's)")
 # (#1563: publish's tests waiting for the test Mac's other runs to end, and how it went.)
 RT_ALONE_WAIT = re.compile(r"^remote-tests: publish's tests wait for the test Mac's other runs to end")
@@ -228,12 +223,10 @@ RT_SLOT_GOT = re.compile(r"^remote-tests: got a test-Mac slot after (\d+) s")
 # (#1575: a measurement run waiting for its turn, before its slot; its turn, said on its run's line.)
 RT_TURN_WAIT = re.compile(r"^remote-tests: a measurement run \(")
 RT_TURN_GOT = re.compile(r"^remote-tests: got a measurement turn after (\d+) s")
-RT_TURN = re.compile(r"; a measurement run, turn (\d+ of \d+)\)$")
-RT_ON = re.compile(r"^remote-tests: on the test Mac (\S+) \(load ([\d.]+), slot (\d+)(?: of (\d+), (\d+) test threads)?")
-RT_TOOK = re.compile(r"^remote-tests: the run took ([\d.]+)s on the test Mac, cpu ([\d.]+)s user \+ ([\d.]+)s sys")
-RT_EXIT = re.compile(r"^remote-tests: exit (\d+) on the test Mac \(load ([\d.]+)\)")
 RT_HERE = re.compile(r"^remote-tests: running here \((.*)\)$")
-RT_RERUN = "--- remote result discarded, local rerun ---"
+# (A run's line on the test Mac: its load, slot, slots and test threads, #1539; a measurement run's turn, #1575.)
+RT_SLOT = re.compile(r"^remote-tests: running here \(this is the test Mac; load ([\d.]+), slot (\d+) of (\d+), (\d+) test threads")
+RT_TURN = re.compile(r"; a measurement run, turn (\d+ of \d+)\)$")
 # A job's own word on how far it is (docs/building.md §2, jobrt::jobs::report): `progress: <done>/<total> <unit>`.
 PROGRESS = re.compile(r"^progress: [\d.]+/\d+ (.+?)\s*$")
 WANT = re.compile(r"^(\s+(Compiling|Checking|Documenting|Finished|Blocking|Running|Doc-tests|Starting|Summary|PASS|FAIL|FLAKY|SIG|ABORT|TIMEOUT|LEAK|TRY)|test |error: could not compile|remote-tests: |progress: |\s*(?:-{3}|─{2,}) ?STD(?:OUT|ERR):)")
@@ -399,18 +392,11 @@ def parse(lines, kinds, t_start, t_end):
                 suites[home]["kids"].extend(phases(got, suites[home]["t1"]))
     attrs = {}
     if "remote" in kinds:
-        key_wait = slot_wait = alone_wait = turn_wait = on = None
+        slot_wait = alone_wait = turn_wait = None
         for t, l in lines:
             if not l.startswith(RT):
                 continue
-            if m := RT_KEY_WAIT.match(l):
-                key_wait = (t, m.group(1))
-            elif (m := RT_KEY_GOT.match(l)) and key_wait:
-                out.append(span("wait", "the test Mac's key", key_wait[0], t, held_by=key_wait[1]))
-                key_wait = None
-            elif m := RT_COPIED.match(l):
-                out.append(span("copy", "copy to the test Mac", t - int(m.group(1)), t, load=m.group(2)))
-            elif RT_SLOT_WAIT.match(l):
+            if RT_SLOT_WAIT.match(l):
                 slot_wait = slot_wait or t  # (said again as it goes on: the first saying its start)
             elif (m := RT_SLOT_GOT.match(l)) and slot_wait:
                 out.append(span("wait", "a test-Mac slot", slot_wait, t))
@@ -430,52 +416,23 @@ def parse(lines, kinds, t_start, t_end):
                     alone_wait = alone_wait or t - int(m.group(1))
                     out.append(span("wait", "the test Mac to publish alone", alone_wait, t, went_on_beside=l.partition("other runs:")[2].strip()))
                 alone_wait = None
-            elif m := RT_ON.match(l):
-                # (The slot, and the test Mac's slots and this run's test threads, #1539.)
-                on = (t, m.group(1), m.group(2), m.group(3), {k: v for k, v in (("slots", m.group(4)), ("threads", m.group(5))) if v})
-                if mt := RT_TURN.search(l):
-                    on[4]["measure"] = mt.group(1)
-            elif (m := RT_TOOK.match(l)) and on:
-                wall = float(m.group(1))
-                run = span("run", "run on the test Mac", max(on[0], t - wall), t, ran_on=on[1], load=on[2], slot=on[3],
-                           cpu_user=m.group(2), cpu_sys=m.group(3), **on[4])
-                out.append(run)
-            elif m := RT_EXIT.match(l):
-                attrs["exit_on_test_mac"] = m.group(1)
-                attrs["load_after"] = m.group(2)
             elif m := RT_HERE.match(l):
                 attrs["ran_here"] = m.group(1)
-        # The compiles and tests on the test Mac go under its run.
-        runs = [s for s in out if s["kind"] == "run"]
-        for r in runs:
-            inside = [s for s in out if s is not r and s["kind"] in ("compile", "suite", "tests", "wait", "phase") and s["name"] not in ("the test Mac's key", "a test-Mac slot", "a measurement turn")
-                      and r["t0"] - 1 <= s["t0"] and (s["t1"] <= r["t1"] + 1 or s["kind"] == "phase" and s["t0"] <= r["t1"])]
-            for s in inside:  # (a phase said last runs to the run's end, not the job's)
-                s["t1"] = min(s["t1"], r["t1"])
-            r["kids"] += inside
-            out = [s for s in out if s not in inside]
+                if ms := RT_SLOT.match(l):
+                    attrs.update(load=ms.group(1), slot=ms.group(2), slots=ms.group(3), threads=ms.group(4))
+                if mt := RT_TURN.search(l):
+                    attrs["measure"] = mt.group(1)
     return out, attrs
 
 
-def live_attrs(line):
-    """What a remote-tests.sh line says of the job as it runs (an attr event at once, so the page
-    shows it on the test Mac while it runs there, and back here when it reruns here)."""
-    if m := RT_ON.match(line):
-        return {"ran_on": m.group(1)}
-    if line == RT_RERUN:
-        return {"rerun_here": "the test Mac's run ended without a result"}
-    return None
-
-
 def emit_spans(spans, parent, m):
-    """Each span on the Mac it ran on: one naming `ran_on` (the run on the test Mac) and its parts
-    on that Mac, the rest on `m`."""
+    """Each span, on this Mac `m`, its parts under it."""
     for s in spans:
-        sid, sm = new_id(), s["attrs"].get("ran_on") or m
-        emit({"op": "span", "id": sid, "parent": parent, "kind": s["kind"], "name": s["name"], "mac": sm,
+        sid = new_id()
+        emit({"op": "span", "id": sid, "parent": parent, "kind": s["kind"], "name": s["name"], "mac": m,
               "t0": round(s["t0"], 3), "t1": round(max(s["t0"], s["t1"]), 3), "status": s["status"],
               "attrs": {k: v if isinstance(v, (list, str)) else str(v) for k, v in s["attrs"].items()}})
-        emit_spans(s["kids"], sid, sm)
+        emit_spans(s["kids"], sid, m)
 
 
 # (An inner wrap's end, and lines its output passed on read here up to this much after it.)
@@ -585,8 +542,6 @@ def wrap(argv):
         part = lines.pop()
         for ln in lines:
             s = ln.decode("utf-8", "replace").rstrip("\r")
-            if "remote" in kinds and (a := live_attrs(s)):
-                emit({"op": "attr", "id": sid, "attrs": a})
             if kinds and WANT.match(s):
                 kept.append((t, s))
     # (Its CPU and its largest process's memory: what wait4 says of it and the processes it waited for.)
@@ -719,8 +674,8 @@ def send(f, log, url):
 
 def sampler():
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    # (This Mac's, not the run's that started it: out of that run's process group, which
-    # remote-tests.sh stops whole as the run ends. devjob.zsh's dj_sampler starts it in the group.)
+    # (This Mac's, not the run's that started it: out of that run's process group, which check.sh
+    # stops whole as it stops a part. devjob.zsh's dj_sampler starts it in the group.)
     try:
         os.setsid()
     except OSError:
@@ -732,7 +687,7 @@ def sampler():
     except OSError:
         return 0
     # (The app's address read once: the checkout this runs from may go while it runs, a worktree
-    # removed or the test Mac's tree replaced.)
+    # removed.)
     url = board() + "/api/jobs/events"
     said = {}
 
@@ -753,15 +708,10 @@ def sampler():
                         pid, _, st = f.read().strip().partition(" ")
                 except FileNotFoundError:
                     continue
-                # (" sample": a process this Mac is sampled for, no span: devjob.zsh dj_sampling.)
-                only = st.endswith(" sample")
-                st = st.removesuffix(" sample")
                 if st in started.get(pid, ()):
-                    if not only:
-                        alive.append(i)
+                    alive.append(i)
                 elif os.path.exists(os.path.join(LIVE, i)):
-                    if not only:
-                        emit({"op": "end", "id": i, "t": round(time.time(), 3), "status": "gone", "attrs": {"why": f"its process ({pid}) ended without saying how"}})
+                    emit({"op": "end", "id": i, "t": round(time.time(), 3), "status": "gone", "attrs": {"why": f"its process ({pid}) ended without saying how"}})
                     unlive(i)
             # (A working folder whose span is gone: its live file ended by an older sampler.)
             for i in os.listdir(WHERE) if os.path.isdir(WHERE) else []:

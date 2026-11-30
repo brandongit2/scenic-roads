@@ -5,7 +5,7 @@ How the work is divided into z6 tiles and jobs, and how the pool's Macs run them
 ## 1. How the work is divided
 
 **The grid.** Most work is per z6 tile (about 600 km across at the equator). The z6 tiles are fixed
-by the OSM pass's cut; a split into z7 or z8 tiles waits until a z6 tile outgrows the M4 (task
+by the OSM pass's cut; a split into z7 or z8 tiles waits until a z6 tile outgrows the largest Mac, the mini (task
 #480). Packs for serving are per z6 tile (hi), per z3 tile (lo) and one root (z0–2). (The step that
 makes a z6 tile's roads is named `unit`, as it is stored; docs/pipeline.md §1 has the terms.)
 
@@ -700,11 +700,12 @@ or its siblings' order:
 **Format bumps:** publish an app that reads both forms, then the data; drop the old reader once
 everything is rebuilt.
 
-**App publishing:** `tools/app/publish.sh`, run on any Mac with the "Scenic Code Signing" identity
-in its login keychain and the app installed (`tools/app/install.sh`), that reaches the lead, at home
-or away; normally on the Mac mini over ssh: `ssh m6 'cd ~/projets/scenic-roads && tools/app/publish.sh'`
-(it puts brew's and rustup's folders on the PATH itself and takes the rest from mise.toml, so no
-shell profile is needed). A release goes live on **the lead** (The lead's releases, below), over
+**App publishing:** `tools/app/publish.sh`, run on the test Mac, the M1 (its suite runs there:
+`tools/app/test-mac.zsh`; on another Mac it stops before building, unless the PM asked for tests
+there, testing.md's "Where a test run goes"), with the "Scenic Code Signing" identity in its login
+keychain and the app installed (`tools/app/install.sh`), reaching the lead, at home or away (over
+ssh too: it puts brew's and rustup's folders on the PATH itself and takes the rest from mise.toml,
+so no shell profile is needed). A release goes live on **the lead** (The lead's releases, below), over
 HTTP: the app's ~840 files as one archive. It
 1. builds the tip of origin's main, fetched now, in its own snapshot
    (`~/Library/Caches/scenic-publish/tree`, kept as a build cache), whatever this checkout holds,
@@ -754,10 +755,9 @@ each publish prunes the `target/` of the tree it builds in; a third waits, polli
 saying so once, until one of the two frees, never making a third tree), and
 its tests wait for the first's (`tests.busy`, per Mac); the lead takes the second only over the
 first (its compare of the `base`, under the releases' lock), so the second, refused, reads the
-lead's releases again and goes in after it. Publishes from two Macs queue their tests only through the test Mac's `publish` key
-(tools/app/remote-tests.sh: after 30 min one runs on its own Mac), and the test Mac's own publish
-runs its suite there beside them. A publish installs only when its commit contains the live
-version's (fast-forward; a live commit published from the other Mac since this one's fetch is
+lead's releases again and goes in after it. Two publishes' suites take the test Mac's publish slot
+in turn (tools/app/remote-tests.sh's slot 0). A publish installs only when its commit contains the live
+version's (fast-forward; a live commit published since this one's fetch is
 fetched): one of an older or diverged commit fails, saying so, as does one begun before a rollback
 (a rollback waits for no publish). Its last line is
 `published <version>` or `publish: FAILED, nothing published (exit N)` (the lead unreachable, a

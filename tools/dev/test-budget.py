@@ -29,7 +29,7 @@ failed to measure (refused, cut short before a test ended: none timed of those c
 as the last for `every_h`, nor for `rest`. It runs `--test-threads 1`, one test at a time, in
 publish's slot on the test Mac once the test Mac is that slot's alone (tools/app/remote-tests.sh's
 SCENIC_TEST_MAC_ALONE: no check starts meanwhile, those under way ended first, that wait within
-max_min), with the threads a test takes on an idle M4 (RAYON_NUM_THREADS at every core, which rayon's
+max_min), with the threads a test takes on an idle test Mac (RAYON_NUM_THREADS at every core, which rayon's
 pools and the plan tests' own threads take), beside the pool's jobs, those cores held from them as
 for publish's tests (remote-tests.sh's test hold, #1570). It never fails a publish: a measure that can't run (the app away, the test Mac refusing)
 says why. With the dev job records off (`SCENIC_DEVJOB=0`) it measures nothing: its due time and its
@@ -196,7 +196,7 @@ def run(tree):
         print(f"test budget: {len(tests)} tests alone (the slowest of the {n_over} at or over {s['budget_s']} s in the last {len(read)} publishes' suites, "
               f"{left_out} measured under it lately left out), within {s['max_min']} min")
         # (Alone as the owner's budget means it, #1563: once the test Mac is publish's slot's alone,
-        # remote-tests.sh's SCENIC_TEST_MAC_ALONE, and with the threads a test takes on an idle M4:
+        # remote-tests.sh's SCENIC_TEST_MAC_ALONE, and with the threads a test takes on an idle test Mac:
         # rayon's pools and the plan tests' own threads at every core, not a test's share in a suite.)
         cmd = ("export SCENIC_PUBLISH=1; cargo nextest --version >/dev/null 2>&1 || { mise install -q; eval \"$(mise env -s zsh)\"; }; "
                "if [[ -n ${SCENIC_TEST_MAC_ALONE:-} ]]; then $SCENIC_TEST_MAC_ALONE >/dev/null || exit $?; fi; "
@@ -209,12 +209,12 @@ def run(tree):
             sys.stdout.write(line)
             if m := devjob.NX_TEST.match(line):
                 took[(m.group(3), m.group(4))] = float(m.group(2))
-            elif m := devjob.RT_ON.match(line):
-                end["load"] = float(m.group(2))
-            elif m := devjob.RT_EXIT.match(line):
-                end["load_after"] = float(m.group(2))
+            elif m := devjob.RT_SLOT.match(line):
+                end["load"] = float(m.group(1))
         rc = p.wait()
         timer.cancel()
+        # (The run is this Mac's, the test Mac: its load as it ended, read here.)
+        end["load_after"] = round(os.getloadavg()[0], 2)
         end["exit"] = rc
         med = {(b, t): m for b, t, m in tests}
         alone = [[b, t, round(took[(b, t)], 2), round(med[(b, t)], 2)] for b, t, _ in tests if (b, t) in took]

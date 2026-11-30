@@ -82,29 +82,20 @@ test cut ... ok
         self.assertEqual(len(b), 1, "the summary's repeat isn't a second run")
         self.assertEqual((b[0]["t0"], b[0]["t1"], b[0]["status"]), (T + 3 - 2.0, T + 3, "fail"))
 
-    def test_remote_tests_phases_and_the_test_mac_run_holding_its_compile_and_tests(self):
+    def test_remote_tests_waits_and_the_slot_its_run_took(self):
         out, attrs = devjob.parse(lines("""
-remote-tests: key k is in use on the test Mac (m1 123 x): waiting
-remote-tests: got key k after 120 s
-remote-tests: tree copied to the test Mac in 1 s (this Mac's load 6.52)
 remote-tests: the test Mac's 3 test slots are taken (a b c ): waiting
 remote-tests: got a test-Mac slot after 5 s
-remote-tests: on the test Mac Mac-mini-M4 (load 13.09, slot 1 of 3, 5 test threads, /x)
+remote-tests: running here (this is the test Mac; load 13.09, slot 1 of 3, 5 test threads; capacity: slots derived)
    Compiling pipeline v0.1.0
     Finished `test` profile [optimized] target(s) in 1s
      Running unittests src/lib.rs (/x/target/debug/deps/store-0123456789abcdef)
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.50s
-remote-tests: the run took 5.00s on the test Mac, cpu 9.00s user + 1.00s sys
-remote-tests: exit 0 on the test Mac (load 12.00)
-""", step=1.0), {"cargo", "tests", "remote"}, T, T + 12)
-        top = [(s["kind"], s["name"]) for s in out]
-        self.assertEqual(top, [("wait", "the test Mac's key"), ("copy", "copy to the test Mac"), ("wait", "a test-Mac slot"), ("run", "run on the test Mac")])
-        run = out[-1]
-        self.assertEqual((run["t0"], run["t1"]), (T + 10 - 5.0, T + 10))
-        self.assertEqual(sorted(k["kind"] for k in run["kids"]), ["compile", "suite"])
-        self.assertEqual(run["attrs"]["ran_on"], "Mac-mini-M4")
-        self.assertEqual((run["attrs"]["slot"], run["attrs"]["slots"], run["attrs"]["threads"]), ("1", "3", "5"))
-        self.assertEqual(attrs, {"exit_on_test_mac": "0", "load_after": "12.00"})
+""", step=1.0), {"cargo", "tests", "remote"}, T, T + 8)
+        self.assertEqual([(s["kind"], s["name"], s["t0"] - T, s["t1"] - T) for s in out if s["kind"] == "wait"], [("wait", "a test-Mac slot", 0, 1)])
+        self.assertEqual(sorted(s["kind"] for s in out if s["kind"] != "wait"), ["compile", "suite"])
+        self.assertEqual(attrs, {"ran_here": "this is the test Mac; load 13.09, slot 1 of 3, 5 test threads; capacity: slots derived",
+                                 "load": "13.09", "slot": "1", "slots": "3", "threads": "5"})
         # (Publish's own slot taken: a wait too.)
         out, _ = devjob.parse(lines("""
 remote-tests: the test Mac's publish slot is taken (publish): waiting
@@ -112,19 +103,18 @@ remote-tests: got a test-Mac slot after 5 s
 """, step=1.0), {"remote"}, T, T + 3)
         self.assertEqual([(s["kind"], s["name"]) for s in out], [("wait", "a test-Mac slot")])
         # (#1575: a measurement run's wait for its turn, behind publish's run or another measurement
-        # run, before its slot's; its turn on its run.)
-        out, _ = devjob.parse(lines("""
+        # run, before its slot's; its turn on the job.)
+        out, attrs = devjob.parse(lines("""
 remote-tests: a measurement run (#perf, #repro or SCENIC_PUBLISH): the test Mac is publish's run's (slot 0 since 12:00:00): waiting for it to end
 remote-tests: a measurement run (#perf, #repro or SCENIC_PUBLISH): the test Mac's 1 measurement turns are taken (m1 ): waiting
 remote-tests: got a measurement turn after 5 s
 remote-tests: the test Mac's 3 test slots are taken (a b c ): waiting
 remote-tests: got a test-Mac slot after 5 s
-remote-tests: on the test Mac Mac-mini-M4 (load 13.09, slot 1 of 3, 5 test threads, /x; capacity: slots derived; a measurement run, turn 1 of 1)
-remote-tests: the run took 1.00s on the test Mac, cpu 1.00s user + 1.00s sys
+remote-tests: running here (this is the test Mac; load 13.09, slot 1 of 3, 5 test threads; capacity: slots derived; a measurement run, turn 1 of 1)
 """, step=1.0), {"remote"}, T, T + 8)
-        self.assertEqual([(s["kind"], s["name"], s["t0"] - T, s["t1"] - T) for s in out[:2]],
+        self.assertEqual([(s["kind"], s["name"], s["t0"] - T, s["t1"] - T) for s in out],
                          [("wait", "a measurement turn", 0, 2), ("wait", "a test-Mac slot", 3, 4)])
-        self.assertEqual(out[2]["attrs"]["measure"], "1 of 1")
+        self.assertEqual(attrs["measure"], "1 of 1")
         # (#1563: a run behind publish's waits too; publish's tests wait for the test Mac to be its
         # own, under its run, with the pool's cores and the threads they took; past its bound, what
         # was left.)
@@ -132,23 +122,22 @@ remote-tests: the run took 1.00s on the test Mac, cpu 1.00s user + 1.00s sys
 remote-tests: the test Mac is publish's run's (slot 0 since 12:00:00; its tests run alone): waiting for it to end
 remote-tests: the test Mac is publish's run's (slot 0 since 12:00:00; its tests run alone): waiting for it to end, 300 s so far
 remote-tests: got a test-Mac slot after 5 s
-remote-tests: on the test Mac Mac-mini-M4 (load 13.09, slot 0 of 3, 14 test threads, /x)
+remote-tests: running here (this is the test Mac; load 13.09, slot 0 of 3, 14 test threads; capacity: x)
 remote-tests: publish's tests wait for the test Mac's other runs to end (none starts meanwhile): slot 1 a (since 12:00:00)
 remote-tests: publish's tests wait for the test Mac's other runs to end (none starts meanwhile): slot 1 a (since 12:00:00)
 remote-tests: the test Mac is publish's after 2 s (load 9.00; the pool's jobs keep 3.5 cores busy, 4 processes): 10 test threads (14 cores less 4 the pool's jobs keep busy, half of them at least)
 remote-tests: publish's tests went on after 1 s (publish_wait) beside the test Mac's other runs: slot 2 b (since 12:00:00)
-remote-tests: the run took 7.00s on the test Mac, cpu 9.00s user + 1.00s sys
 """, step=1.0), {"remote"}, T, T + 9)
-        self.assertEqual([(s["kind"], s["name"]) for s in out], [("wait", "a test-Mac slot"), ("run", "run on the test Mac")])
+        self.assertEqual([(s["kind"], s["name"]) for s in out], [("wait", "a test-Mac slot")] + [("wait", "the test Mac to publish alone")] * 2)
         self.assertEqual((out[0]["t0"] - T, out[0]["t1"] - T), (0, 2), "the wait from its first saying")
-        waits = out[1]["kids"]
+        waits = out[1:]
         self.assertEqual([(w["t0"] - T, w["t1"] - T, w["attrs"]) for w in waits],
                          [(4, 6, {"pool_cores": "3.5", "test_threads": "10"}), (6, 7, {"went_on_beside": "slot 2 b (since 12:00:00)"})])
 
-    def test_progress_lines_are_phases_a_long_tests_under_its_suite_on_the_test_mac(self):
+    def test_progress_lines_are_phases_a_long_tests_under_its_suite(self):
         # (#1538: a 19-min test was one bar; its own progress lines say where the time went.)
         out, _ = devjob.parse(lines("""
-remote-tests: on the test Mac Mac-mini-M4 (load 13.09, slot 1, /x)
+remote-tests: running here (this is the test Mac; load 13.09, slot 1 of 1, 5 test threads; capacity: x)
      Running unittests src/lib.rs (/x/target/debug/deps/agentcore-0123456789abcdef)
 progress: 0/3 frozen plans (the coverage)
 frozen: the coverage: 2.0 s
@@ -157,16 +146,14 @@ progress: 1.5/3 frozen plans (plan 1, 30 of 40 jobs)
 progress: 2/3 frozen plans (plan 2; its waits)
 test agent::plan::tests::frozen ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 6.50s
-remote-tests: the run took 9.00s on the test Mac, cpu 9.00s user + 1.00s sys
-progress: 3/3 frozen plans (after the run)
+progress: 3/3 frozen plans (after the suite)
 """), {"tests", "remote", "progress"}, T, T + 12)
-        run = [s for s in out if s["kind"] == "run"][0]
-        suite = [k for k in run["kids"] if k["kind"] == "suite"][0]
+        suite = [s for s in out if s["kind"] == "suite"][0]
         got = [(k["name"], k["t0"] - T, k["t1"] - T) for k in suite["kids"] if k["kind"] == "phase"]
         self.assertEqual(got, [("frozen plans (the coverage)", 2, 4), ("frozen plans (plan 1)", 4, 6), ("frozen plans (plan 2)", 6, 8)],
                          "a phase lasts until the next is said, counts moving on within it; the last ends with its suite")
-        # (A phase said after the test Mac's run: the job's, ending with it.)
-        self.assertEqual([(k["name"], k["t0"] - T, k["t1"] - T) for k in out if k["kind"] == "phase"], [("frozen plans (after the run)", 10, 12)])
+        # (A phase said after the suite: the job's, ending with it.)
+        self.assertEqual([(k["name"], k["t0"] - T, k["t1"] - T) for k in out if k["kind"] == "phase"], [("frozen plans (after the suite)", 9, 12)])
         self.assertEqual(devjob.phase_name("regions-check (the resolve: the land, 3 of 30 regions; alberta, 4 of 9)"), "regions-check (the resolve: the land)")
         self.assertEqual(devjob.phase_name("z6 tiles"), "z6 tiles")
 
@@ -260,38 +247,6 @@ class Wrap(unittest.TestCase):
         end = [e for e in Board.got if e["op"] == "end"][0]
         self.assertEqual((end["status"], end["attrs"]["exit"]), ("fail", "3"))
         self.assertTrue(any(e["op"] == "sample" and e["mac"] == "toy" for e in Board.got), "a sample of the Mac")
-
-    def test_a_test_mac_run_is_that_macs_and_the_job_says_where_it_ran_as_it_runs(self):
-        with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ, SCENIC_DEVJOB_DIR=d, SCENIC_BOARD="http://127.0.0.1:9", SCENIC_DEVJOB_MAC="here")
-            env.pop("SCENIC_DEVJOB", None)
-            env.pop("SCENIC_DEVJOB_PARENT", None)
-            script = ("echo 'remote-tests: on the test Mac there (load 1.00, slot 1, /x)'; sleep 0.2; "
-                      "echo '     Running unittests src/lib.rs (/x/target/debug/deps/store-0123456789abcdef)'; "
-                      "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s'; "
-                      "echo 'remote-tests: the run took 0.30s on the test Mac, cpu 0.10s user + 0.10s sys'; "
-                      "echo 'remote-tests: the test Mac run ended without a result (x): running here'; "
-                      "echo '--- remote result discarded, local rerun ---'")
-            r = subprocess.run([sys.executable, devjob.__file__, "wrap", "--kind", "tests", "--name", "t", "--parse", "remote,tests", "--", "sh", "-c", script], env=env, capture_output=True, text=True, timeout=60)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            for _ in range(600):
-                try:
-                    with open(os.path.join(d, "sampler.lock")) as f:
-                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    time.sleep(0.1)
-            ev = []
-            for f in sorted(os.listdir(d)):
-                if f.startswith(("sending-", "spool")):
-                    with open(os.path.join(d, f)) as o:
-                        ev += [json.loads(x) for x in o if '"sample"' not in x]
-        job = ev[0]["id"]
-        self.assertEqual([e["op"] for e in ev], ["start", "attr", "attr", "span", "span", "end"])
-        self.assertEqual([e["attrs"] for e in ev[1:3]], [{"ran_on": "there"}, {"rerun_here": "the test Mac's run ended without a result"}], "said as the lines come, before the job ends")
-        self.assertEqual({e["op"] == "attr" and e["id"] for e in ev[1:3]}, {job})
-        self.assertEqual([(e["kind"], e["mac"]) for e in ev if e["op"] in ("start", "span")], [("tests", "here"), ("run", "there"), ("suite", "there")],
-                         "the job on this Mac; the run on the test Mac and its suite on that Mac")
 
     def test_a_wrap_inside_a_wrap_records_its_phases_once_the_inner_one(self):
         # (check.sh's `part tests` wraps remote-tests.sh, which wraps its test run.)

@@ -57,9 +57,9 @@ about a quarter either way.
   translated to native (§7.2 states it with the figures).
 - **Before any of it:** task #1245 makes labels in Devanagari and the other Indic scripts, Khmer
   and Myanmar shape correctly. The plan assumes a correct text path going in.
-- **Native work runs on the M1 (§8.2).** Xcode cannot be installed on the M4; the M1 and the mini
-  have it. The native part of `check.sh`, agents' native builds and simulator runs go to the M1;
-  the engine's macOS cargo tests run on the M4 with the other Rust tests.
+- **Native work runs on the M1 (§8.2),** where every agent works and every test runs; it has
+  Xcode, as the mini does. The native part of `check.sh`, agents' native builds, simulator runs
+  and the engine's macOS cargo tests (with the other Rust tests) all run there.
 - **The renderer (§5.9), the owner's preference:** the engine and the renderer in Rust, calling
   Apple's GPU API, Metal, directly through Rust bindings (`objc2-metal`), with shaders in the Metal
   Shading Language and no wgpu; Swift only as a thin shell for the window, the SwiftUI panels and
@@ -524,8 +524,8 @@ What both candidates share:
   draws, Core Text or a shaper of our own as N0's probe finds (§9.1, 10).
 - The simulator's Metal differs from a device's (§8.2): features reached through raw Metal under
   either candidate are missing there.
-- The agents' loop (§8.2): `cargo test` with offscreen rendering for the engine, on the M4 with
-  the other Rust tests; `check.sh`, the shared target folder and the guards work as they are, and
+- The agents' loop (§8.2): `cargo test` with offscreen rendering for the engine, on the test Mac
+  with the other Rust tests; `check.sh`, the shared target folder and the guards work as they are, and
   agents here write Rust daily. The app still needs `xcodebuild` (on the M1) and the Swift shell,
   plus the Rust built for three targets (Mac, iPhone, the simulator) and packed as an
   XCFramework (a bundle of a library for several platforms): two build systems in every app
@@ -697,7 +697,7 @@ recast as views in S0. Three things replace it.
   globe's pole, labels anchored at sea level, a drape and the scene's depth), each a link (camera
   and settings) in four layer sets (land and water; plus roads; plus labels and dots; everything)
   and two looks (the Default profile and a scenic-colour profile): about 160 captures.
-- *Images.* Chrome on the test Mac (the M4), drawing on its GPU (S0 checks the WebGL renderer
+- *Images.* Chrome on the test Mac (the M1), drawing on its GPU (S0 checks the WebGL renderer
   string: never a software renderer), captures each view's canvas at 2× once the map is settled:
   tiles loaded, fades finished, placement final. The same Mac always, because the GPU is part of
   the picture. The app is captured as `vite build` makes it, the bundle that is published, so a
@@ -719,7 +719,7 @@ recast as views in S0. Three things replace it.
   keeps the hook reading the right place.
 - *The tour.* The memory audit's tour as a camera path: frames at fixed times, frame times, and
   memory at each stop. Frame times are taken in a windowed Chrome at the display's rate with no
-  other tabs, in a quiet period on the M4, as the median of three runs; "no worse" means within
+  other tabs, in a quiet period on the M1, as the median of three runs; "no worse" means within
   the spread S0 measures between runs.
 - *What is automated, and what the owner judges* (§9.1, 13). Exact checks are automated and
   fail a step: the numbers (matrices, covers, height grids equal to float precision), label sets
@@ -1054,8 +1054,8 @@ holds at the end is counted then.
 
 ### 8.2 How an agent builds, runs and checks native work
 
-Native development happens on the M1: Xcode cannot be installed on the M4, and the M1 has it (so
-does the mini, which also runs the build pool and `publish.sh`). This is the loop every N step
+Native development happens on the M1, where every agent works and every test runs; it has Xcode
+(so does the mini, which also runs the build pool). This is the loop every N step
 uses; N0 measures it. It is the same under both candidates of §5.9: the engine is Rust either
 way, and only what is inside its GPU layer differs.
 
@@ -1065,18 +1065,17 @@ way, and only what is inside its GPU layer differs.
   the SwiftUI panels and their host, the gestures, icons and settings files. It links the engine
   as an XCFramework through generated bindings (§5.9).
 - **Where it runs.** The engine's macOS build and its cargo tests, offscreen rendering included,
-  run on the M4 with the other Rust tests: they need only the Command Line Tools. Measured in the
-  research note's experiment (`.claude/notes/NATIVE-RUST-METAL.md`, 12 Nov), on the M4 with only
-  those, over SSH: Rust drew offscreen through `objc2-metal` into a 16-bit float target and wrote
-  a PNG, compiled MSL from source at run time (29 to 42 ms for a small file), and Metal's API
-  validation named the shader and the binding of a missing buffer. What the M4 cannot do: compile
-  shaders ahead of time (no `metal` compiler, an Xcode component), record Instruments traces (no
-  `xctrace`), build for iOS (no iOS SDK), or open a GPU frame capture (no Xcode). So the engine's
-  tests compile every shader from source at run time, which also checks that each compiles.
-  Everything that needs Xcode runs on the M1, in a copy of the agent's worktree: the engine's
-  iOS builds and its XCFramework, `.metallib` builds, `xcodebuild` for the app, the simulators,
-  Instruments and the Metal debugger. An agent working on the M4 sends its tree there as the
-  Rust tests are sent to the test Mac today.
+  run on the test Mac with the other Rust tests: they need only the Command Line Tools. Measured in
+  the research note's experiment (`.claude/notes/NATIVE-RUST-METAL.md`, 12 Nov), on a Mac with only
+  those (the M4), over SSH: Rust drew offscreen through `objc2-metal` into a 16-bit float target
+  and wrote a PNG, compiled MSL from source at run time (29 to 42 ms for a small file), and Metal's
+  API validation named the shader and the binding of a missing buffer. What the Command Line Tools
+  alone cannot do: compile shaders ahead of time (no `metal` compiler, an Xcode component), record
+  Instruments traces (no `xctrace`), build for iOS (no iOS SDK), or open a GPU frame capture (no
+  Xcode). The engine's tests compile every shader from source at run time, which also checks that
+  each compiles. Everything that needs Xcode runs on the M1 too, in the agent's own worktree: the
+  engine's iOS builds and its XCFramework, `.metallib` builds, `xcodebuild` for the app, the
+  simulators, Instruments and the Metal debugger.
 - **The simulator is not a device for Metal.** Apple's guidance is not to design a rendering
   engine against the simulator, whose Metal is a translation onto the Mac's GPU with fewer
   capabilities. On the iOS 27.0 simulator the note's experiment found no Metal 4 queue, no tile
@@ -1103,27 +1102,18 @@ way, and only what is inside its GPU layer differs.
 - **The app:** `xcodebuild` for the Mac (launched, then `screencapture -l <window>` for a picture)
   and for the iPhone and iPad simulators (`xcrun simctl install`, `launch`, `io booted
   screenshot`). Interface tests (XCUITest) can drive taps, pinches and rotations in the simulator.
-- **What this means for `check.sh` and the remote test runner.** Today `check.sh` runs where the
-  agent works and sends its `tests` part to the test Mac, the M4, through
-  `tools/app/remote-tests.sh` (a key, a tree, a command); its other parts run where it runs,
-  which the standing rules make the M4. Planned, as a task of its own before N0:
+- **What this means for `check.sh` and the test runner.** `check.sh` runs where the agent works,
+  the M1, which is the test Mac: its `tests` part goes through `tools/app/remote-tests.sh` (a key,
+  a tree, a command) within the test Mac's slots. Planned, as a task of its own before N0:
   - a `native` part of `check.sh`, run when `native/` changes: the engine's iOS build, its
     XCFramework and bindings, and the app's build for the Mac and the simulator (the engine's
-    cargo tests are in the `tests` part, on the M4);
-  - it is sent to a second role, the *native Mac* (the M1), by the same runner made to take the
-    role; it runs in place when `check.sh` is itself on the M1. The Rust tests, the engine's
-    among them, and the web tests stay on the M4;
-  - when the M1 cannot be reached the part prints `NOT RUN` and `check.sh` fails, as the remote
-    tests do. It never runs on another Mac silently; the mini can be made the native Mac by the
-    same visible setting;
+    cargo tests are in the `tests` part);
   - native builds take turns on the M1 (one at a time, as the shared build folder's lock orders
-    cargo): it is the smaller Mac and a burst of compilers has restarted it before;
-  - `affected-tests.sh`, the test guard, the report guard and `tools/dev/agent-rules.md`'s "where
-    things run" learn `native/` and the role; the runner drops a worktree's copy on the M1 when
-    the worktree goes;
-  - every build folder of a copy (Xcode's DerivedData set to a folder inside the copy with
-    `-derivedDataPath`, cargo's target for the Apple targets) lives inside it and
-    goes with it, so nothing accumulates on the M1;
+    cargo): it is a 16 GB Mac and a burst of compilers has restarted it before;
+  - `affected-tests.sh` and `tools/dev/agent-rules.md`'s "where things run" learn `native/`;
+  - every build folder of the part (Xcode's DerivedData set to a folder inside the worktree with
+    `-derivedDataPath`, cargo's target for the Apple targets) lives inside the worktree and goes
+    with it, so nothing accumulates on the M1;
   - the M1 and the mini keep Xcode at the latest release with the latest OS's simulator runtimes
     (§9.1: latest OS only), and the part's first line prints the Xcode and runtime versions it
     used.
@@ -1221,8 +1211,8 @@ checked on the M1 (§8.2).
    is set for the devices that run it.
 5. **Region downloads** happen on the device.
 6. **Settings profiles** are shared between the web app and the native one: one schema.
-7. **Native development runs on the M1** (§8.2): everything that needs Xcode. The engine's
-   macOS cargo tests run on the M4 with the other Rust tests.
+7. **Native development runs on the M1** (§8.2): everything that needs Xcode, and the engine's
+   macOS cargo tests with the other Rust tests.
 8. **Contour lines, the polar caps and the 3D sea floor are kept**, though off in every profile
    today: S10, S11 and S12e reshape them and N7 translates them.
 9. **The renderer: Rust calling Metal directly ("shape 3") is preferred.** The engine and the
@@ -1264,8 +1254,8 @@ checked on the M1 (§8.2).
 16. **The Apple Developer Program later** (13 Nov 2026): the owner joins once N0 is past. Until
     then, the Mac app, the simulators and 7-day installs from Xcode; what needs the programme
     (TestFlight, installs on the iPhone and iPad that last) waits for it (§8.2, N9, N10).
-17. **Safari on the test Mac** (13 Nov 2026): remote automation is on on the M4; agents capture
-    Safari's views there with `safaridriver` (§7.4).
+17. **Safari on the test Mac** (13 Nov 2026): agents capture Safari's views there with
+    `safaridriver` (§7.4), with Safari's remote automation on.
 
 ### 9.2 Open
 

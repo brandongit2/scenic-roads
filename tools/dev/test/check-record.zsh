@@ -27,10 +27,8 @@ w tools/dev/affected-tests.sh "#!/bin/zsh
 w tools/dev/check-reuse.py ''
 w tools/app/guards.sh "#!/bin/zsh
 [[ -e $tmp/guardsfail ]] && { print 'guards: a stub failure'; exit 1 }; exit 0"
-# (The test Mac's runner: refuses a key whose lock $tmp/locks/<key> holds, where remote-tests.sh
-# would wait for it; else notes the key.)
+# (The test runner: notes the key.)
 w tools/app/remote-tests.sh "#!/bin/zsh
-[[ -d $tmp/locks/\$1 ]] && { print \"remote-tests: key \$1 is in use on the test Mac: waiting\"; exit 3 }
 print -r -- \$1 > $tmp/key"
 # (Each call noted in $tmp/calls. fmt, while $tmp/fmtfail is there: formats docs/a.md and says so,
 # as cargo fmt -- -l; while $tmp/fmtnoise is there: a toolchain sync's line on stderr, nothing
@@ -142,11 +140,11 @@ if (( rc == 143 )) && [[ -n $part && -n $child ]] && gone $part && gone $child; 
 else bad "a TERM to check.sh: exit $rc, its part (${part:-never started}) $(kill -0 ${part:-0} 2>/dev/null && print 'still running'), its child (${child:-none}) $(kill -0 ${child:-0} 2>/dev/null && print 'still running')"; kill ${part:-0} ${child:-0} 2>/dev/null; fi
 rm -f $tmp/hold
 # The PM's hold (#1576): nothing run while the main checkout's .git/hold-runs is there.
-print "the M4 is overloaded" > .git/hold-runs
+print "the test Mac is overloaded" > .git/hold-runs
 : > $tmp/calls
 before=$(cat $passed 2>/dev/null | wc -l)
 out=$(HOME=$tmp/home SCENIC_DEVJOB=0 SCENIC_CHECK_LOCAL=1 zsh tools/dev/check.sh 2>&1); rc=$?
-if (( rc == 2 )) && [[ $out == *"the PM holds runs"*"the M4 is overloaded"* && ! -s $tmp/calls && $(cat $passed 2>/dev/null | wc -l) == $before ]]; then ok "the PM's hold: nothing run, saying why"
+if (( rc == 2 )) && [[ $out == *"the PM holds runs"*"the test Mac is overloaded"* && ! -s $tmp/calls && $(cat $passed 2>/dev/null | wc -l) == $before ]]; then ok "the PM's hold: nothing run, saying why"
 else bad "the PM's hold: exit $rc, cargo calls $(wc -l < $tmp/calls): $out"; fi
 rm .git/hold-runs
 
@@ -185,12 +183,9 @@ rm $tmp/fmtnoise
 run "the tests' run after" recorded
 [[ $(<$tmp/key) == main-checkout.check ]] && ok "the main checkout's key: main-checkout.check" || bad "the main checkout's key: $(<$tmp/key)"
 
-# The tests' key (#1524): <worktree>.check, its own; an agent's runs take the worktree's name, and
-# a check whose key that run held queued behind it (#1076: 490 s). Its agent's run holding the
-# worktree's key, the check doesn't wait.
+# The tests' key (#1524): <worktree>.check, its own; an agent's runs take the worktree's name.
 mkdir -p $tmp/x/.claude/worktrees; g worktree add -q $tmp/x/.claude/worktrees/wt -b wtb
-mkdir -p $tmp/locks/wt
 cd $tmp/x/.claude/worktrees/wt; w docs/d.md 1; g add -A; g commit -m wt
-run "a worktree's check while its agent's run holds the worktree's key" recorded
+run "a worktree's check" recorded
 [[ $(<$tmp/key) == wt.check ]] && ok "a worktree's key: wt.check" || bad "a worktree's key: $(<$tmp/key)"
 exit $fail

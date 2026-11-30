@@ -12,11 +12,10 @@ should know, plus how the PM session runs the project.
 
 | Mac | Specs | Repo | Role |
 | --- | --- | --- | --- |
-| M1 (`MacBook-Pro-de-Brandon`, `ssh m1`) | M1 Pro, 10 cores, 16 GB | `~/projets/scenic-roads` | the owner's laptop; often the PM session |
-| M4 (`Brandons-MacBook-Pro`, `ssh m4`) | M4 Pro, 14 cores, 48 GB | `~/repos/scenic-roads` | **all tests run here**; pool member |
+| M1 (`MacBook-Pro-de-Brandon`, `ssh m1`) | M1 Pro, 10 cores, 16 GB | `~/projets/scenic-roads` | the owner's laptop; the PM session; **all tests run here**; pool member |
 | Mac mini (`Mac-mini-de-Brandon`, `ssh m6`) | M6, 12 cores, 32 GB | | pool lead; NAS-heavy runs; the task board |
 
-- Sessions move between the M1 and the M4: know which one you are on.
+- Every session, the PM's and its agents', runs on the M1.
 - SSH, git push and commit signing go through the 1Password agent. From the desktop app they must
   run outside the Bash sandbox, or 1Password never shows its prompt.
 - Every shell is zsh: wrap remote globs in `bash -c` (zsh aborts on a glob with no match).
@@ -112,8 +111,8 @@ These are the owner's, and they apply to every change.
 - Close every app tab in the benchmark browser except the one under test.
 - Claims about 120 Hz come from windowed Chrome (`--native`), not headless.
 - Performance measured on the PM's Mac needs a quiet period. The PM:
-  1. moves agents' heavy work to the other Mac;
-  2. pauses that Mac's build agent;
+  1. holds agents' runs (the main checkout's `.git/hold-runs`, saying why);
+  2. pauses this Mac's build agent;
   3. takes the measurements;
   4. undoes both.
 
@@ -173,7 +172,7 @@ How the PM keeps it:
 
 - **Merge:** run `tools/dev/merge-ok.sh <branch>`, then fast-forward `main` and push.
 - **Publish in batches, a few times a day**, not once per merge. Each publish runs the full suite on
-  the M4 and restarts every Mac's agent into the new app. Publish at once only for a fix that
+  the M1 and restarts every Mac's agent into the new app. Publish at once only for a fix that
   unblocks the pool or the owner.
 - **A task closes when its publish succeeds.** It stays open, as `backgrounded`, only for a real
   risk that meets all three of these tests:

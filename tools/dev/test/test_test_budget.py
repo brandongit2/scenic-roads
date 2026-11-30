@@ -203,12 +203,11 @@ class TestBudget(unittest.TestCase):
 
         def remote(argv, env):
             cmds.append((argv, env["SCENIC_DEVJOB_PARENT"]))
-            return Proc(["remote-tests: on the test Mac m4 (load 42.5, slot 0 of 3, 14 test threads, /x; y)\n",
+            return Proc(["remote-tests: running here (this is the test Mac; load 42.5, slot 0 of 3, 14 test threads; y)\n",
                          "    Starting 2 tests across 2 binaries\n",
                          "        PASS [  12.500s] (1/2) terrain a::t\n",
                          "        PASS [   4.250s] (2/2) inputs c::t\n",
-                         "     Summary [  16.800s] 2 tests run: 2 passed, 9 skipped\n",
-                         "remote-tests: exit 0 on the test Mac (load 40.1)\n"])
+                         "     Summary [  16.800s] 2 tests run: 2 passed, 9 skipped\n"])
         self.tb.remote = remote
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(self.tb.run("/tree"), 0)
@@ -223,7 +222,8 @@ class TestBudget(unittest.TestCase):
         self.assertEqual((start["op"], start["kind"], start["id"], end["id"]), ("start", "budget", parent, parent))
         self.assertEqual({k: start["attrs"][k] for k in ("budget_s", "every_h", "publishes", "slowest", "rest", "max_min", "chosen", "at_or_over_in_suites", "left_out")},
                          {"budget_s": 10, "every_h": 24, "publishes": 2, "slowest": 2, "rest": 0, "max_min": 5, "chosen": 2, "at_or_over_in_suites": 3, "left_out": 0})
-        self.assertEqual((end["attrs"]["load"], end["attrs"]["load_after"]), (42.5, 40.1))
+        self.assertEqual(end["attrs"]["load"], 42.5)
+        self.assertIsInstance(end["attrs"]["load_after"], float)
         self.assertEqual(end["attrs"]["alone"], [["terrain", "a::t", 12.5, 25.0], ["inputs", "c::t", 4.25, 13.0]])
         self.assertEqual(end["attrs"]["over"], [["terrain", "a::t", 12.5]])
         self.assertEqual(end["status"], "ok")

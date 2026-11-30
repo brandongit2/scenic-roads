@@ -13,7 +13,8 @@
 #                                     before the live one's rollback floor
 #                                     (tools/app/rollback-floor)
 #
-# Any Mac that reaches the lead may publish, at home or away, and two publishes may run at once:
+# The test Mac publishes (its suite runs there: tools/app/test-mac.zsh), at home or away, as long as
+# it reaches the lead, and two publishes may run at once:
 # each builds and tests in its own tree beside the other; the lead takes each only over the live
 # release it was checked against (under its releases' lock), so the second, refused, checks again
 # and goes in after the first. A publish is only ever of a clean tree whose commit is on origin's
@@ -52,7 +53,7 @@ cd ${SCENIC_PUBLISH_CHECKOUT:-${0:A:h}/../..}
 unset SCENIC_PUBLISH_HEAD SCENIC_PUBLISH_CHECKOUT SCENIC_PUBLISH_SCRIPTS
 source $scripts/tools/app/lib.zsh
 source $scripts/tools/dev/devjob.zsh
-# Its tools found without a login shell's profile (over ssh, `ssh m6 '…/publish.sh'`, the PATH is the
+# Its tools found without a login shell's profile (over ssh, `ssh m1 '…/publish.sh'`, the PATH is the
 # system's): brew's mise and rustup's cargo; the rest come from mise.toml through `mise env` below.
 path=(/opt/homebrew/bin ~/.cargo/bin $path)
 sb=$(mktemp -d)
@@ -100,6 +101,11 @@ if [[ $rollback == asked ]]; then
   rollback=done
   exit 0
 fi
+# Its suite runs on the test Mac, in this Mac's snapshot (tools/app/remote-tests.sh): on another
+# Mac, without the PM's word for tests there (test-mac.zsh's tests_local), its tests would be
+# refused after the build, so it stops here.
+source $scripts/tools/app/test-mac.zsh
+is_test_mac || tests_local || { echo "publish runs on the test Mac ($(test_mac_name)), where its suite runs; this is $(this_mac)"; exit 1; }
 # What's published is always the tip of origin's main, fetched as the publish began (its scripts
 # run now, above), so every version names a commit either Mac can check out; this checkout (its
 # branch, its edits) plays no part. (Built from a snapshot of that commit, below.)
@@ -114,10 +120,10 @@ lead_live $cli $sb/lead || { echo "can't read the lead's releases (the lead's co
 lead_began=$(live_version $sb/lead/current.json || true)
 fast_forward $sb/lead/current.json $head || exit 1
 # The old name of the lead's role (the pattern below) nowhere in the code, docs or UI (the owner's
-# rule, 14 Oct 2026): the role is the lead's, a measure taken on a Mac names it (the M4, the M1).
+# rule, 14 Oct 2026): the role is the lead's, a measure taken on a Mac names it (the M1, the mini).
 # History (the task board's list of where tasks ran) is exempt.
 if git grep -qniI -E 'build[ -]mac' $head -- . ':(exclude)tools/devtools/schema.mjs'; then
-  echo "the old name of the lead's role is back (the role is \"the lead\"; a measure names its Mac, the M4 or the M1):"
+  echo "the old name of the lead's role is back (the role is \"the lead\"; a measure names its Mac, the M1 or the mini):"
   git grep -niI -E 'build[ -]mac' $head -- . ':(exclude)tools/devtools/schema.mjs' | head -20
   exit 1
 fi
@@ -204,7 +210,7 @@ export SCENIC_PUBLISH=1
 # a second; its build is the test profile's of the server and the crates it uses). The test's own binary run directly,
 # with CARGO_BIN_EXE_server naming the release program: cargo and nextest set that variable as they
 # run a test, to the program they built beside it. Built as the suite builds it (the workspace's
-# features, the test profile): when this is the test Mac the suite's build reuses it, and a test
+# features, the test profile): the suite's build reuses it, and a test
 # build changes nothing in target/release. (Its output the log's first part, the suite's after it.)
 step "release server"
 serves=$(cargo test --workspace --test serves --no-run --message-format=json-render-diagnostics 2>>$tests_log \
@@ -224,10 +230,8 @@ CARGO_BIN_EXE_server=$PWD/target/release/server $serves >> $tests_log 2>&1 \
 # whole_kill as they were added): every cache read
 # through the accessor, the records written only through Out (docs/pool.md §7.3), every Wikimedia
 # request through the budgets' proxy (§7.7), the Python steps' timer, no Instant dated back...)
-# Both run on the test Mac, the M4 by default (tools/app/remote-tests.sh, #442: an exact copy of this snapshot, in a test
-# slot's build folder kept there, its build below the test Mac's tests (#1583); here when this is the test Mac or with
-# SCENIC_TESTS_LOCAL=1; kept from it otherwise, not run, a failure): the suite took 13-30 min on the M1 beside its builds, and a
-# timing test failed under that load. Its exit status is the suite's.
+# Both run on the test Mac, this Mac (tools/app/remote-tests.sh, #442: in this snapshot, in publish's own slot, its build
+# below the test Mac's tests, #1583). Its exit status is the suite's.
 # Built first, then its tests once the test Mac is publish's alone (#1563: SCENIC_TEST_MAC_ALONE,
 # remote-tests.sh's wait for the other runs there to end, which prints the test threads the pool's
 # jobs leave), so the build goes on beside the runs it waits for and the tests have the cores.
@@ -259,7 +263,7 @@ fi
 # tools/check/*.test.mjs by glob, the dev tools app's, the dev jobs' recorder's, the status app's
 # Swift self-test, shell.zsh and test-guard.zsh; their parts at once, ~1 min, most of it swiftc),
 # here, after the Rust suite rather
-# than beside it: on the mini the suite runs on this same Mac. Their whole output follows the
+# than beside it: the suite runs on this same Mac. Their whole output follows the
 # suite's in the log; a failing part fails the publish.
 other_ok=0
 step "other tests" $(( tests_ok ? 1 : 0 ))

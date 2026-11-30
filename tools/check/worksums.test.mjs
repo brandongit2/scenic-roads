@@ -44,7 +44,7 @@ test('map: every tile the keys record stays finished, whatever the window and ev
   // they were gone, the newer central ones alone drawn.)
   const ends = [
     { kind: 'end', step: 'terrain-deep', t: 1000, worker: 'mini #3', targets: ['10/257/342', '10/257/343'] },
-    { kind: 'done', step: 'terrain-deep', t: 9000, worker: 'm4', targets: ['10/264/360'] },
+    { kind: 'done', step: 'terrain-deep', t: 9000, worker: 'm6', targets: ['10/264/360'] },
   ];
   const built = { 'terrain-deep': ['10/257/342', '10/257/343', '10/264/360', '10/100/100'] };
   assert.deepEqual([...finishedTiles(ends, 5000).keys()], ['terrain-deep 10/264/360'], 'the window alone');
@@ -66,7 +66,7 @@ test('map: every tile the keys record stays finished, whatever the window and ev
   assert.equal(mapTiles(new Map(), new Map(), finishedTiles(ends, 5000, built, 8500), {}, { pubAt: 8000 }).finished.get('terrain-deep 10/100/100').state, 'completed', 'held from after the catalogue');
   assert.equal(mapTiles(new Map(), new Map(), f, {}, { pubAt: 8000 }).finished.get('terrain-deep 10/100/100').state, 'completed', 'nothing held');
   assert.equal(mapTiles(new Map(), new Map(), f, {}, {}).finished.get('terrain-deep 10/100/100').state, 'completed', 'no catalogue: none published');
-  assert.equal(mapTiles(new Map(), new Map(), f, { member: 'm4' }, {}).finished.size, 1, 'a member: the tiles its ends name');
+  assert.equal(mapTiles(new Map(), new Map(), f, { member: 'm6' }, {}).finished.size, 1, 'a member: the tiles its ends name');
 });
 
 test('map: a tile built with nothing for the map is its own state, hidden until shown (#839)', () => {
@@ -113,7 +113,7 @@ test('map: published only while the latest catalogue names its output; a drop le
 });
 
 test('map: the queue from the forecast, the earliest where two Macs name a tile (#685)', () => {
-  const a = { at: 1000, macs: { m4: { unit: [['6/1/1', 60], ['norway', 5]], pack: [['3/0/0', 10]] }, mini: { unit: [['6/1/1', 30], ['6/1/2', 90]] } } };
+  const a = { at: 1000, macs: { m6: { unit: [['6/1/1', 60], ['norway', 5]], pack: [['3/0/0', 10]] }, mini: { unit: [['6/1/1', 30], ['6/1/2', 90]] } } };
   const q = queuedTiles(a);
   assert.deepEqual([...q.keys()].sort(), ['pack 3/0/0', 'unit 6/1/1', 'unit 6/1/2']);
   assert.deepEqual(q.get('unit 6/1/1'), { step: 'unit', at: 1030, mac: 'mini' });
@@ -156,7 +156,7 @@ test('map: the view keeps tiles by state, member, tile level and solo (#615, #62
   assert.deepEqual(['0/0/0', '3/1/1', '6/1/1', '10/1/1', 'terrain-deep 10/5/5', '8/1/1'].map(levelOf), ['root', 'lo', 'hi', 'deep', 'deep', 'z8']);
   // (A root step's worldwide target is the root tile; others' as they are.)
   // (A view saved before #858: its levels off read under their new name, which wins once written.)
-  assert.deepEqual(savedView({ offAreas: ['lo'], member: 'm4' }), { offLevels: ['lo'], member: 'm4' });
+  assert.deepEqual(savedView({ offAreas: ['lo'], member: 'm6' }), { offLevels: ['lo'], member: 'm6' });
   assert.deepEqual(savedView({ offAreas: ['lo'], offLevels: ['hi'] }), { offLevels: ['hi'] });
   assert.deepEqual(savedView(null), {});
   assert.deepEqual([mapTargets('terrain-root', ['terrain-root']), mapTargets('slope-root', []), mapTargets('unit', ['6/1/1'])], [['0/0/0'], ['0/0/0'], ['6/1/1']]);
@@ -214,13 +214,13 @@ test('map: the one region a point picks (#831): holes not hit, the innermost of 
 
 test('lanes: only those with a bar in the window, in their order', () => {
   const lanes = {
-    'm4': [{ from: 100, until: 200 }],
-    'm4 #2': [],
-    'm4 #3': [{ from: 10, until: 50 }], // ended before the window
+    'm6': [{ from: 100, until: 200 }],
+    'm6 #2': [],
+    'm6 #3': [{ from: 10, until: 50 }], // ended before the window
     'm1': [{ from: 900, until: 1200 }], // starts in it
     'm1 #2': [{ from: 5000, until: 6000 }], // after it
   };
-  assert.deepEqual(busyLanes(['m4', 'm4 #2', 'm4 #3', 'm1', 'm1 #2', 'gone'], lanes, 60, 1000), ['m4', 'm1']);
+  assert.deepEqual(busyLanes(['m6', 'm6 #2', 'm6 #3', 'm1', 'm1 #2', 'gone'], lanes, 60, 1000), ['m6', 'm1']);
 });
 
 test('not read yet: a quiet state and a retry every 2 s, an error after a minute', () => {
@@ -240,69 +240,69 @@ test('not read yet: a quiet state and a retry every 2 s, an error after a minute
 });
 
 test("slots: a worker's slot of a host, and a job's lane by its slot index", () => {
-  assert.equal(slotNo('m4', 'm4'), 1);
-  assert.equal(slotNo('m4 #3', 'm4'), 3);
-  assert.equal(slotNo('m4 #1', 'm4'), null); // (#1 is the bare name)
-  assert.equal(slotNo('m4x', 'm4'), null);
-  assert.equal(slotNo('m4 #2x', 'm4'), null);
-  assert.ok(isSlotOf('m4 #2', 'm4') && !isSlotOf('m1', 'm4'));
-  assert.equal(slotName('m4', 0), 'm4');
-  assert.equal(slotName('m4', 2), 'm4 #3');
+  assert.equal(slotNo('m6', 'm6'), 1);
+  assert.equal(slotNo('m6 #3', 'm6'), 3);
+  assert.equal(slotNo('m6 #1', 'm6'), null); // (#1 is the bare name)
+  assert.equal(slotNo('m4x', 'm6'), null);
+  assert.equal(slotNo('m6 #2x', 'm6'), null);
+  assert.ok(isSlotOf('m6 #2', 'm6') && !isSlotOf('m1', 'm6'));
+  assert.equal(slotName('m6', 0), 'm6');
+  assert.equal(slotName('m6', 2), 'm6 #3');
 });
 
 test("past jobs: each job's end since `from`, by start, once each", () => {
   const ev = [
-    { kind: 'end', seq: 5, t: 500, secs: 100, step: 'unit', worker: 'm4 #2', targets: ['a', 'b'], ok: true },
-    { kind: 'start', seq: 6, t: 510, step: 'unit', worker: 'm4' },
+    { kind: 'end', seq: 5, t: 500, secs: 100, step: 'unit', worker: 'm6 #2', targets: ['a', 'b'], ok: true },
+    { kind: 'start', seq: 6, t: 510, step: 'unit', worker: 'm6' },
     { kind: 'end', seq: 7, t: 300, secs: 250, step: 'depth', worker: 'm1', targets: ['c'], ok: false },
-    { kind: 'end', seq: 5, t: 500, secs: 100, step: 'unit', worker: 'm4 #2', targets: ['a', 'b'] }, // the same again
-    { kind: 'end', seq: 8, t: 90, secs: 10, step: 'unit', worker: 'm4' }, // before `from`
-    { kind: 'end', seq: 9, t: 600, step: 'unit', worker: 'm4' }, // no time
+    { kind: 'end', seq: 5, t: 500, secs: 100, step: 'unit', worker: 'm6 #2', targets: ['a', 'b'] }, // the same again
+    { kind: 'end', seq: 8, t: 90, secs: 10, step: 'unit', worker: 'm6' }, // before `from`
+    { kind: 'end', seq: 9, t: 600, step: 'unit', worker: 'm6' }, // no time
   ];
   const r = pastRuns(ev, 100);
-  assert.deepEqual(r.map((x) => [x.lane, x.step, x.from, x.until, x.n, x.ok]), [['m1', 'depth', 50, 300, 1, false], ['m4 #2', 'unit', 400, 500, 2, true]]);
+  assert.deepEqual(r.map((x) => [x.lane, x.step, x.from, x.until, x.n, x.ok]), [['m1', 'depth', 50, 300, 1, false], ['m6 #2', 'unit', 400, 500, 2, true]]);
 });
 
 test("past jobs: a worker's leased jobs too (done, fail), each on its Mac's first lane free", () => {
   const ev = [
-    { kind: 'done', seq: 1, t: 200, secs: 100, step: 'pois', worker: 'm4', targets: ['a'], ok: true },
-    { kind: 'fail', seq: 2, t: 250, secs: 100, step: 'unit', worker: 'm4', targets: ['b'], ok: false },
-    { kind: 'done', seq: 3, t: 400, secs: 150, step: 'pois', worker: 'm4', targets: ['c'], ok: true },
-    { kind: 'lapse', seq: 4, t: 400, step: 'pois', worker: 'm4', targets: ['d'] }, // no time: not a run
+    { kind: 'done', seq: 1, t: 200, secs: 100, step: 'pois', worker: 'm6', targets: ['a'], ok: true },
+    { kind: 'fail', seq: 2, t: 250, secs: 100, step: 'unit', worker: 'm6', targets: ['b'], ok: false },
+    { kind: 'done', seq: 3, t: 400, secs: 150, step: 'pois', worker: 'm6', targets: ['c'], ok: true },
+    { kind: 'lapse', seq: 4, t: 400, step: 'pois', worker: 'm6', targets: ['d'] }, // no time: not a run
   ];
-  const r = pastRuns(ev, 0, ['m4']);
-  assert.deepEqual(r.map((x) => [x.lane, x.from, x.ok]), [['m4', 100, true], ['m4 #2', 150, false], ['m4', 250, true]]);
+  const r = pastRuns(ev, 0, ['m6']);
+  assert.deepEqual(r.map((x) => [x.lane, x.from, x.ok]), [['m6', 100, true], ['m6 #2', 150, false], ['m6', 250, true]]);
 });
 
 test('past jobs: what each waited on, as its start or lease names it (none before #791)', () => {
   const ev = [
     { kind: 'lease', seq: 11, t: 90, job: '3-4', step: 'terrain-hi', worker: 'm1', targets: ['6/1/1'] },
     { kind: 'done', seq: 12, t: 100, secs: 10, job: '3-4', step: 'terrain-hi', worker: 'm1', targets: ['6/1/1'] },
-    { kind: 'start', seq: 13, t: 110, step: 'unit', worker: 'm4', targets: ['6/1/1'], after: [12] },
-    { kind: 'start', seq: 14, t: 111, step: 'depth', worker: 'm4 #2' },
-    { kind: 'end', seq: 15, t: 200, secs: 90, step: 'unit', worker: 'm4', targets: ['6/1/1'] },
-    { kind: 'end', seq: 16, t: 210, secs: 99, step: 'depth', worker: 'm4 #2', targets: ['6/1/1'] },
+    { kind: 'start', seq: 13, t: 110, step: 'unit', worker: 'm6', targets: ['6/1/1'], after: [12] },
+    { kind: 'start', seq: 14, t: 111, step: 'depth', worker: 'm6 #2' },
+    { kind: 'end', seq: 15, t: 200, secs: 90, step: 'unit', worker: 'm6', targets: ['6/1/1'] },
+    { kind: 'end', seq: 16, t: 210, secs: 99, step: 'depth', worker: 'm6 #2', targets: ['6/1/1'] },
   ];
   // (Given out of order: the page's past ends before its live events.)
-  const r = pastRuns([...ev].reverse(), 0, ['m1', 'm4']);
+  const r = pastRuns([...ev].reverse(), 0, ['m1', 'm6']);
   assert.deepEqual(r.map((x) => [x.seq, x.after]), [[12, []], [15, [12]], [16, []]]);
   // An end whose start isn't held names none, not an earlier start's of its slot and step.
-  const again = [...ev, { kind: 'end', seq: 17, t: 300, secs: 50, step: 'unit', worker: 'm4', targets: ['6/1/2'] }];
-  assert.deepEqual(pastRuns(again, 0, ['m1', 'm4']).find((x) => x.seq === 17).after, []);
+  const again = [...ev, { kind: 'end', seq: 17, t: 300, secs: 50, step: 'unit', worker: 'm6', targets: ['6/1/2'] }];
+  assert.deepEqual(pastRuns(again, 0, ['m1', 'm6']).find((x) => x.seq === 17).after, []);
   // A running job's: the lead's own by its start (its slot's first), a member's by its lease.
   assert.deepEqual(startOf({ step: 'unit', id: 'unit 6/1/1', started: 112 }, ev)?.after, [12]);
-  const two = [...ev, { kind: 'start', seq: 18, t: 112, step: 'unit', worker: 'm4 #2', targets: ['6/2/2'] }];
-  assert.deepEqual(startOf({ step: 'unit', id: 'unit 6/1/1', started: 112, worker: 'm4' }, two)?.after, [12]);
+  const two = [...ev, { kind: 'start', seq: 18, t: 112, step: 'unit', worker: 'm6 #2', targets: ['6/2/2'] }];
+  assert.deepEqual(startOf({ step: 'unit', id: 'unit 6/1/1', started: 112, worker: 'm6' }, two)?.after, [12]);
   assert.equal(startOf({ job: '3-4' }, ev)?.seq, 11);
   assert.equal(startOf({ step: 'terrain-hi', id: 'x', started: 95 }, ev), null);
 });
 
 test("a Mac's lanes one group whatever names it went by", () => {
-  const hosts = ['Mac-mini-de-Brandon', 'Brandons-MacBook-Pro'];
+  const hosts = ['Mac-mini-de-Brandon', 'MacBook-Pro-de-Brandon'];
   assert.deepEqual(macSlot('Mac-mini #3', hosts), { host: 'Mac-mini-de-Brandon', slot: 3 });
   assert.deepEqual(macSlot('Mac-mini-de-Brandon', hosts), { host: 'Mac-mini-de-Brandon', slot: 1 });
-  assert.deepEqual(macSlot('Brandons-MacBook-Pro (second job)', hosts), { host: 'Brandons-MacBook-Pro', slot: 2 });
-  assert.deepEqual(macSlot('MacBook-Pro-de-Brandon #2', hosts), { host: 'MacBook-Pro-de-Brandon', slot: 2 }); // gone
+  assert.deepEqual(macSlot('MacBook-Pro-de-Brandon (second job)', hosts), { host: 'MacBook-Pro-de-Brandon', slot: 2 });
+  assert.deepEqual(macSlot('iMac-de-Brandon #2', hosts), { host: 'iMac-de-Brandon', slot: 2 }); // gone
   const ev = [
     { kind: 'end', seq: 1, t: 100, secs: 10, step: 'unit', worker: 'Mac-mini #2' },
     { kind: 'end', seq: 2, t: 200, secs: 10, step: 'unit', worker: 'Mac-mini-de-Brandon #2' },
@@ -318,10 +318,10 @@ test('past jobs: runs of one step closer than a pixel packed into one segment', 
 });
 
 test("lanes grouped by Mac: the hosts in order, their slots by number, a gone Mac's after", () => {
-  const g = laneGroups(['m1 #2', 'm4 #3', 'm4', 'old #2', 'm1', 'old'], ['m4', 'm1']);
-  assert.deepEqual(g, [{ host: 'm4', lanes: ['m4', 'm4 #3'] }, { host: 'm1', lanes: ['m1', 'm1 #2'] }, { host: 'old', lanes: ['old', 'old #2'] }]);
+  const g = laneGroups(['m1 #2', 'm6 #3', 'm6', 'old #2', 'm1', 'old'], ['m6', 'm1']);
+  assert.deepEqual(g, [{ host: 'm6', lanes: ['m6', 'm6 #3'] }, { host: 'm1', lanes: ['m1', 'm1 #2'] }, { host: 'old', lanes: ['old', 'old #2'] }]);
   // (A host's name that's another's start isn't its.)
-  assert.deepEqual(laneGroups(['m4x', 'm4'], ['m4']), [{ host: 'm4', lanes: ['m4'] }, { host: 'm4x', lanes: ['m4x'] }]);
+  assert.deepEqual(laneGroups(['m4x', 'm6'], ['m6']), [{ host: 'm6', lanes: ['m6'] }, { host: 'm4x', lanes: ['m4x'] }]);
 });
 
 test('past history: asked back a chunk at a time until it reaches the time', () => {
@@ -432,8 +432,8 @@ test("schedule's view: 12 h each side of now at first, held in the domain, zoome
 });
 
 test("forecast runs: numbered by lane name in byte order, linked both ways (#787)", () => {
-  const lanes = { m4: [{}, {}], "Mac-mini": [{}], "m4 #2": [{}] };
-  assert.deepEqual(runNumbers(lanes), { first: { "Mac-mini": 0, m4: 1, "m4 #2": 3 }, total: 4 });
+  const lanes = { m6: [{}, {}], "Mac-mini": [{}], "m6 #2": [{}] };
+  assert.deepEqual(runNumbers(lanes), { first: { "Mac-mini": 0, m6: 1, "m6 #2": 3 }, total: 4 });
   const l = jobLinks([[0, 2], [1, 2], [2, 3]]);
   assert.deepEqual(l.on.get(2), [0, 1]);
   assert.deepEqual(l.then.get(2), [3]);

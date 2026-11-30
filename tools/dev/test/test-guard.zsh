@@ -139,7 +139,7 @@ check -M another-mac ok "cargo test -p $crate --no-run"   # a build
 # or writes the PM's marker is refused, on the test Mac too, saying only the PM sets it.
 P="Only the PM lets tests run off the test Mac"
 for cmd in "SCENIC_TESTS_LOCAL=1 cargo test -p $crate -- $f" "env SCENIC_CHECK_LOCAL=1 cargo test -p $crate -- $f" "SCENIC_CHECK_LOCAL=1 tools/dev/check.sh" \
-    "export SCENIC_TESTS_LOCAL=1; cargo test -p $crate -- $f" "SCENIC_TESTS_LOCAL=1" "typeset -x SCENIC_CHECK_LOCAL=y" "SCENIC_THIS_MAC=Brandons-MacBook-Pro cargo test -p $crate -- $f" \
+    "export SCENIC_TESTS_LOCAL=1; cargo test -p $crate -- $f" "SCENIC_TESTS_LOCAL=1" "typeset -x SCENIC_CHECK_LOCAL=y" "SCENIC_THIS_MAC=Mac-mini-de-Brandon cargo test -p $crate -- $f" \
     "SCENIC_TEST_MAC=x tools/app/remote-tests.sh k . 'cargo test'" "SCENIC_TESTS_LOCAL_FILE=/tmp/m zsh tools/dev/check.sh" "zsh -c 'SCENIC_TESTS_LOCAL=1 tools/dev/check.sh'" \
     "eval SCENIC_TESTS_LOCAL=1 tools/dev/check.sh" "launchctl setenv SCENIC_TESTS_LOCAL 1" "touch $main/.claude/tests-local" "print away > .claude/tests-local" "cd ~/x && echo y >> ../../.claude/tests-local" \
     "cp /tmp/a $main/.claude/tests-local"; do
@@ -147,7 +147,7 @@ for cmd in "SCENIC_TESTS_LOCAL=1 cargo test -p $crate -- $f" "env SCENIC_CHECK_L
   check -M another-mac "$P" "$cmd"
 done
 # Text that only mentions a run, the override or the marker is no run and sets nothing.
-for cmd in 'grep -rn "cargo test" tools/dev' "echo 'cargo test -p x'" 'git commit -m "cargo test now refused off the M4; SCENIC_TESTS_LOCAL=1 is the PM'"'"'s"' \
+for cmd in 'grep -rn "cargo test" tools/dev' "echo 'cargo test -p x'" 'git commit -m "cargo test now refused off the test Mac; SCENIC_TESTS_LOCAL=1 is the PM'"'"'s"' \
     'git log --grep "cargo test"' "rg 'cargo nextest run' docs" $'cat > /tmp/x.md <<EOF\nrun cargo test -p x, or SCENIC_TESTS_LOCAL=1 cargo test\nEOF' \
     'grep -n SCENIC_TESTS_LOCAL tools/app/test-mac.zsh' 'ls -la .claude/tests-local' 'cat .claude/tests-local' 'git commit -m "touch .claude/tests-local > tests-local"'; do
   check -M another-mac ok "$cmd"

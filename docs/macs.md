@@ -4,7 +4,7 @@ Each Mac's agent, the map server and its mirror (on the Mac mini alone), and the
 
 **Each Mac's agent.** Every Mac runs the agent (`scenic agent`, set up by `tools/app/install.sh`), a
 member of the pool (docs/building.md §2, The pool): the Mac mini's leads (the declared lead,
-docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, the M4 (48 GB) unless said.
+docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, figures measured on a 48 GB member, the M4, unless said.
 - It runs under the launcher as a LaunchAgent with `ProcessType Interactive` (else launchd throttles
   it).
 - **Several jobs at once** (docs/building.md §2, Jobs at once). Each job is a child process group at utility
@@ -187,7 +187,13 @@ as it starts, from the declared lead, and builds that role's parts (docs/agent-p
   to the mini, the NAS at ~12 MB/s, jobs slower. Fully offline its jobs fail on the NAS and the lead
   keeps its leases until it's heard or 12 h pass (`coord::held::AWAY_RELEASE_S`).
 
-**The M1 (16 GB)** is a member: it builds what the lead's coordinator
+**The M1 (16 GB)** is the owner's laptop, the PM's Mac where every agent works, and the test Mac:
+every test run is there (tools/dev/testing.md, "Tests on the test Mac"), and it publishes the app
+(`tools/app/publish.sh`, docs/building.md, App publishing), its suite in the test Mac's own slot.
+Its toolchain: brew's mise and rustup (`/opt/homebrew/bin`, `~/.cargo/bin`, which publish.sh puts
+on the PATH itself) and, from `mise install` in the checkout, everything mise.toml and
+rust-toolchain.toml pin (Rust, Node, pnpm, uv, cargo-nextest, CMake); Xcode for swiftc and codesign.
+It is a member too: it builds what the lead's coordinator
 gives it (docs/building.md §2, The pool): any shared step's jobs that fit the memory it has available above its memory floor
 (`scenic memory`, 2 GB by default, its running jobs' growth reserved: docs/pool.md §7.1) and its disk (its room target kept free past each job's measured disk; a task 5 GB, tree cover's rows and terrain's subtrees 1 GB), a run from the front of the plan's order
 (docs/pool.md §7.2), else z6 tiles' tails (`docs/coordinator.md`). A z6 tile's predicted peak is the most its job's
@@ -199,14 +205,8 @@ the members' in its own (its agent's `status.json`, `helpers`, which other Macs 
 (docs/pool.md §6, task #881), with room for more at once (its memory floor 4 GB by default). It also hosts the dev tools app, the task board and the dev job dashboard
 (`tools/devtools`, http://mac-mini-de-brandon:8077), and the map's site in the Mac's own Caddy,
 both shipped with the app and installed by its agent (Services, below), and is the map's address for the phone, the iPad and devices
-away from home: https://map.brandontsang.net (Devices). It publishes the app (`ssh m6 'cd
-~/projets/scenic-roads && tools/app/publish.sh'`, docs/building.md, App publishing) and is the NAS's
-Mac every publish installs through (in this checkout, whose git checks the order); its publishes' tests
-run on the test Mac (`tools/app/remote-tests.sh`: known by its LocalHostName, `SCENIC_TEST_MAC`, default the M4's, on which the tests run in place with no ssh; reached from another Mac by `SCENIC_TEST_HOST`, an ssh alias, default `m4`). Its toolchain: brew's mise
-and rustup (`/opt/homebrew/bin`, `~/.cargo/bin`, which publish.sh puts on the PATH itself) and,
-from `mise install` in the checkout, everything mise.toml and rust-toolchain.toml pin (Rust,
-Node, pnpm, uv, cargo-nextest, CMake); Xcode for swiftc
-and codesign.
+away from home: https://map.brandontsang.net (Devices). As the lead it takes each publish's release
+over HTTP and keeps the releases every Mac fetches (docs/building.md, App publishing).
 
 **A new (headless) Mac**, in this order:
 1. `sudo scutil --set LocalHostName <name>` first: the pool's identity (a member's status file is

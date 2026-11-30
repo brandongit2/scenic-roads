@@ -99,8 +99,15 @@ tail -3 .claude/sweep-targets.log 2>/dev/null | sed 's/^/sweep: /'
 python3 tools/dev/board.py health 2>&1
 print "== also: check every running subagent and background task, update the board (status, history, now line), email the owner if anything notable"
 print "== fill free slots by priority, classifying each task's size (small true or false) as you pick it; a small task next starts with the next small ones ready and conflicting with nothing under way, two to five, one slot, builder, branch and review: tools/dev/board.py batch <the numbers> (alone only with no other small task queued; a finding drops one: board.py batch-drop <batch> <N> 'why'; agent-rules.md, \"Starting tasks\")"
-# (The PM's marker, #1398: while it is there, every agent's tests on this Mac run here, not on the test Mac.)
-[[ -e .claude/tests-local ]] && print -r -- "tests-local: agents' tests run on this Mac, not the test Mac, since $(stat -f %Sm .claude/tests-local) ($(head -1 .claude/tests-local)): delete .claude/tests-local once the test Mac is back"
+# (The PM's marker, #1398: while it is there on a Mac that isn't the test Mac, every agent's tests there run
+# there; on the test Mac it changes nothing, tools/app/test-mac.zsh.)
+if [[ -e .claude/tests-local ]]; then
+  if zsh -c 'source tools/app/test-mac.zsh && is_test_mac'; then
+    print -r -- "tests-local: .claude/tests-local is on the test Mac, where it changes nothing: delete it"
+  else
+    print -r -- "tests-local: agents' tests run on this Mac, not the test Mac, since $(stat -f %Sm .claude/tests-local) ($(head -1 .claude/tests-local)): delete .claude/tests-local once the test Mac is back"
+  fi
+fi
 print "gates (.claude/gates.txt):"
 grep -v "^# " .claude/gates.txt | grep -v '^$' | while IFS='|' read -r task what test; do
   if zsh -c "$test" >/dev/null 2>&1; then s="READY  <-- ACT NOW"; else s="waiting"; fi

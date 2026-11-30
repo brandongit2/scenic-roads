@@ -208,12 +208,12 @@ mod tests {
             "Self": { "HostName": "MacBook Pro de Brandon", "DNSName": "macbook-pro-de-brandon.t.ts.net.", "TailscaleIPs": ["100.80.1.2", "fd7a::1"] },
             "Peer": {
                 "a": { "HostName": "Mac mini de Brandon", "DNSName": "mac-mini-de-brandon.t.ts.net.", "TailscaleIPs": ["100.95.84.69", "fd7a::2"] },
-                "b": { "HostName": "Brandon's MacBook Pro", "DNSName": "brandons-macbook-pro-cadstrom.t.ts.net.", "TailscaleIPs": ["100.70.85.80"] },
+                "b": { "HostName": "Brandon's iMac", "DNSName": "brandons-imac-cadstrom.t.ts.net.", "TailscaleIPs": ["100.70.85.80"] },
                 "c": { "HostName": "localhost", "DNSName": "iphone.t.ts.net.", "TailscaleIPs": ["100.101.189.23"] }
             }
         });
         assert_eq!(tailnet_ips(&v, "Mac-mini-de-Brandon"), ["100.95.84.69"]);
-        assert_eq!(tailnet_ips(&v, "Brandons-MacBook-Pro"), ["100.70.85.80"], "by its computer name");
+        assert_eq!(tailnet_ips(&v, "Brandons-iMac"), ["100.70.85.80"], "by its computer name");
         assert_eq!(tailnet_ips(&v, "MacBook-Pro-de-Brandon"), ["100.80.1.2"], "this Mac itself");
         assert!(tailnet_ips(&v, "Elsewhere").is_empty());
         assert!(tailnet_ips(&v, "").is_empty());

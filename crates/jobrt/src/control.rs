@@ -37,7 +37,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pause {
     pub mode: Mode,
-    /// Who asked, in words: "the menu bar on Brandons-MacBook-Pro", "scenic pause on …", "the map".
+    /// Who asked, in words: "the menu bar on MacBook-Pro-de-Brandon", "scenic pause on …", "the map".
     pub by: String,
     /// Unix seconds.
     pub at: u64,

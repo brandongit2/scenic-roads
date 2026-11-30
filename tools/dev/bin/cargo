@@ -281,8 +281,8 @@ report() {  # report <holder line> <its age, s>
 # those two parts) builds without taking the lock while the holder's line still names it; at the
 # point a cargo would let go (the first test nextest starts, #1108; a test's or run's programs
 # cloned), it lets the hold go (USR1), so a long test run holds no one up. Its programs don't get
-# SCENIC_CARGO_HOLD: a cargo a test starts takes the lock. remote-tests.sh lets it go when the tests
-# run on the test Mac; check.sh when its tests part ends, or when it does.
+# SCENIC_CARGO_HOLD: a cargo a test starts takes the lock. check.sh lets it go when its tests part
+# ends, or when it does.
 byhold=
 if (( ! hold )) && [[ -n ${SCENIC_CARGO_HOLD:-} && $(cat $holder 2>/dev/null) == *" (hold $SCENIC_CARGO_HOLD)" ]] &&
     [[ $(ps -o command= -p $SCENIC_CARGO_HOLD 2>/dev/null) == *--scenic-hold* ]]; then
@@ -503,12 +503,12 @@ esac
 # those it can't (a script, a function, a heredoc to a shell), and advisory: the override it honours,
 # tools/app/test-mac.zsh's tests_local (SCENIC_TESTS_LOCAL, SCENIC_CHECK_LOCAL, the PM's .claude/tests-local), is
 # in an environment any command can set, and the real cargo by its path skips it. check.sh's own parts build and
-# lint; its tests go to the test Mac (remote-tests.sh), or run here under the override; publish.sh's tree isn't
+# lint; its tests run on the test Mac (remote-tests.sh), or here under the override; publish.sh's tree isn't
 # under .claude/worktrees/.
 if (( inside )) && [[ $sub == (t|test|nextest) ]] && (( ri )) && (( ! ${own[(I)--no-run]} )); then
   source ${self:h:h:h}/app/test-mac.zsh
   if ! is_test_mac && ! tests_local; then
-    print -u2 -r -- "cargo (tools/dev/bin): tests run on the test Mac ($(test_mac_name)), not on this Mac ($(this_mac)): run tools/dev/check.sh in your worktree, or tools/app/remote-tests.sh <a key of your own> <your worktree> 'cargo nextest run -p <crate> <filter>'. Only the PM lets tests run here, while the test Mac is away. See tools/dev/testing.md."
+    print -u2 -r -- "cargo (tools/dev/bin): tests run on the test Mac ($(test_mac_name)), not on this Mac ($(this_mac)): run tools/dev/check.sh in your worktree, or tools/app/remote-tests.sh <a key of your own> <your worktree> 'cargo nextest run -p <crate> <filter>' on the test Mac. Only the PM lets tests run here. See tools/dev/testing.md."
     exit 2
   fi
 fi

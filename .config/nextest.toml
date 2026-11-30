@@ -2,7 +2,7 @@
 # SLOW each period, then ends a test that outlasts terminate-after periods (SIGTERM, then SIGKILL
 # after its grace period) and fails it as TIMEOUT.
 #
-# The budget (#1112): every test under 10 s alone on the M4 unloaded. The bound, 3 min: the budget
+# The budget (#1112): every test under 10 s alone on the test Mac unloaded. The bound, 3 min: the budget
 # with room for the loaded test Mac (three suites at nice 20 beside builds), where 8-10 Nov's runs
 # took a test up to 4x its time alone at the median and 7x at the 90th percentile (the dev jobs'
 # test spans against each test alone, 10 Nov); and over store::testkit::WATCHDOG (2 min), so a

@@ -6,14 +6,15 @@ on the agent.
 
 ## Where things run
 
-- **Tests, builds and check.sh run on the M4**, in your own worktree. Follow
-  `tools/dev/testing.md` for test runs. *Enforced for test runs*: on any other Mac a `cargo test` or
-  `cargo nextest run` is refused (the hook `tools/dev/test-guard.py` for the commands it reads, the
-  `tools/dev/bin/cargo` shim, advisory, for the rest, from a worktree); run `tools/dev/check.sh`, or
-  `tools/app/remote-tests.sh <key> <worktree> '<cargo command>'`, which send them to the M4. Only the PM lets
-  tests run elsewhere (testing.md, "Where a test run goes"): a command of yours setting `SCENIC_TESTS_LOCAL`
-  or the like is refused; if the M4 is away, say so in your report. Builds, clippy and fmt are not refused on
-  another Mac: check.sh itself runs them where it is.
+- **Tests, builds and check.sh run on the M1**, the test Mac and the PM's own Mac, in your own
+  worktree. Follow `tools/dev/testing.md` for test runs. Run your tests through
+  `tools/dev/check.sh`, or `tools/app/remote-tests.sh <key> <worktree> '<cargo command>'`, which
+  run them within the test Mac's capacity (a slot each, queued when none is free). *Enforced for
+  test runs*: on any other Mac a `cargo test` or `cargo nextest run` is refused (the hook
+  `tools/dev/test-guard.py` for the commands it reads, the `tools/dev/bin/cargo` shim, advisory, for
+  the rest, from a worktree). Only the PM lets tests run elsewhere (testing.md, "Where a test run
+  goes"): a command of yours setting `SCENIC_TESTS_LOCAL` or the like is refused. Builds, clippy and
+  fmt are not refused on another Mac: check.sh itself runs them where it is.
 - **NAS-heavy runs go to the Mac mini** (`ssh m6`), where the NAS is local: anything that reads or
   writes a lot of NAS data, such as a bit-identity run (`scenic-build … --root
   /Volumes/personal/projects/scenic-roads`), measuring what a NAS-reading step reads, scanning large
@@ -123,14 +124,14 @@ Each turn re-reads the whole context, so a turn spent on a refusal, a slice or a
   its own works in that worktree, whoever started it (not a cargo or a server you started); while
   the PM holds runs; and when your last message ends saying what blocks you.
 - **Blocked, say so and stop:** when your work waits on another task or on something you can't
-  change (the M4 away, an owner's answer), end with a line of its own in your last paragraph
+  change (the test Mac unreachable, an owner's answer), end with a line of its own in your last paragraph
   beginning `Blocked on #N` or `Blocked on: <what>` (also `blocked by`, `waiting on`/`for`), and
   hand back, without a check.sh you know will fail.
 - **Stop a check.sh a review has just made stale:** when a review, a relay or the PM's word arrives
   while your check.sh runs, and it drops commits of that run's head or calls for a change to it,
   stop the run at once (TaskStop on its background task, or a TERM to check.sh's exact PID: it
   ends at once, "stopped" on the dev jobs page, with the whole process group of the part it was
-  running, the tests' run on the test Mac too) and act on the review first; run check.sh again on
+  running, the tests' run too) and act on the review first; run check.sh again on
   the new head.
 - **Set a held digest as the branch's last change:** a branch that changes code
   `inputs::regions::RESOLUTION_CODE` or `inputs::elevation::RULE_CODES` covers sets them in its

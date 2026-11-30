@@ -99,12 +99,6 @@ dj_attr() {
   dj_emit "{\"op\":\"attr\",\"id\":\"$id\",\"attrs\":$REPLY}"
   return 0
 }
-dj_sampling() {  # this Mac sampled while this shell lives, with no span of its own (the test Mac's side of a run)
-  dj_on || return 0
-  local ls; ls=$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ 2>/dev/null) || ls=; ls=${(j: :)${=ls}}
-  { mkdir -p $DJ_DIR/live && print -r -- "$$ $ls sample" > $DJ_DIR/live/sampling-$$ } 2>/dev/null && dj_sampler
-  return 0
-}
 dj_wrap() {  # dj_wrap <kind> <name> [<devjob.py wrap option>…]: in $reply, the prefix to put before a command
   if dj_on; then reply=( python3 $DJ_PY wrap --kind $1 --name $2 "${@:3}" -- )
   else reply=(); fi

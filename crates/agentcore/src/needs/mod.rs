@@ -1351,7 +1351,7 @@ mod tests {
         let now: Vec<&Cost> = costs.values().filter(|c| c.v == v && !is_drop(c)).collect();
         let older: Vec<&String> = costs.iter().filter(|(_, c)| c.v != v).map(|(k, _)| k).collect();
         assert!(now.len() > 100 && older.len() > 1000 && older.iter().any(|k| *k == "lake-depth 6/10/22"));
-        for w in ["MacBook-Pro-de-Brandon", "Brandons-MacBook-Pro", "Mac-mini-de-Brandon"] {
+        for w in ["MacBook-Pro-de-Brandon", "Mac-mini-de-Brandon"] {
             let ratio = |m: &str| c.paces.get(m);
             let at = |r: &Cost| r.secs as f64 * ratio(w) / ratio(r.worker.as_deref().unwrap_or(""));
             let (lo, hi) = now.iter().map(|r| at(r)).fold((f64::MAX, 0.0f64), |(l, h), s| (l.min(s), h.max(s)));
