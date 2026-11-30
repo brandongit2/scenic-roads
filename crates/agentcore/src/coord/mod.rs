@@ -17339,7 +17339,7 @@ mod tests {
         assert!(!out.exists());
         // What a worker measured for the z6 tile replaces the guess, more or less: 300 MB and a tenth.
         let id3 = job
-            .post_json("/task/offer", &serde_json::to_value(&task::Offer { mem_mb: 5000, ..offer }).unwrap())
+            .post_json("/task/offer", &serde_json::to_value(&task::Offer { mem_mb: 5000, ..offer.clone() }).unwrap())
             .unwrap()
             .1["id"]
             .as_u64()
@@ -17348,6 +17348,14 @@ mod tests {
         let g = phone.ask(&Ask { worker: "phone".into(), ..native(500) }).unwrap().unwrap();
         let Granted::Task { id: tid, mem_mb, .. } = g.work else { panic!() };
         assert_eq!((tid, mem_mb), (id3, 330));
+        // (Task #1607: a measure of another way of its kind, a resident size's, replaces nothing:
+        // the job's figure stands.)
+        let old = Cost { peak_mb: 12_258, secs: 60, v: 0, ..Default::default() };
+        c.shared.lock().unwrap().costs.insert(task_cost_key("tail", "6/1/2"), old);
+        let other = task::Offer { mem_mb: 5000, spec: serde_json::json!({ "unit": "6/1/2" }), ..offer };
+        let id4 = job.post_json("/task/offer", &serde_json::to_value(&other).unwrap()).unwrap().1["id"].as_u64();
+        let mem_mb = c.shared.lock().unwrap().tasks.by_id.get(&id4.unwrap()).map(|t| t.mem_mb);
+        assert_eq!(mem_mb, Some(5000));
     }
 
     /// A request as `send` makes it, its answer whole (status line, headers, body), with the
