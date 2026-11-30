@@ -302,6 +302,12 @@ export function runningTiles(runs, eachS, now) {
   return out;
 }
 
+// How often the page asks /api/built (dash.js askBuilt): each minute once an answer names a map
+// update; until then 3 s after the first, each wait twice the last (`wait`, 0 before), up to the
+// minute, so an agent whose view never names one isn't asked every 3 s for good.
+export const BUILT_EVERY_MS = 60000;
+export const builtAgainMs = (wait) => (wait ? Math.min(BUILT_EVERY_MS, wait * 2) : 3000);
+
 // The finished tiles, by key ("<step> z/x/y"), each {t, step, worker} (#674): every tile the build's
 // keys record as built (`built`, `/api/built`'s steps: {step: [z/x/y]}, crate::agent::builtview),
 // whenever it was, and those jobs finished well at or after `from` (not merged into the keys yet);
@@ -311,8 +317,9 @@ export function runningTiles(runs, eachS, now) {
 // tile with no fine data there) has `none`, kept when an end held is taken for it.
 // Which are published (#866): `published` (`/api/built`'s: {step: [index]}, the targets the latest
 // catalogue has as built, for every step whose files are told by name) gives a told step's
-// recorded tiles `pub` (true or false), kept when an end by the keys' read (`readAt`) is taken; an
-// end after it is a build the read didn't count, not published yet. An end for a tile whose
+// recorded tiles `pub` (true or false), kept when an end by the records' save (`readAt`:
+// /api/built's `saved`, when the records read were saved) is taken; an end after it is a build
+// they didn't count, not published yet. An end for a tile whose
 // record is a drop's (`dropped`, /api/built's {step: [z/x/y]}: its none key, left out of `built`),
 // ended by `readAt`, is the drop run's: not a tile, left out (Alaska's deep drops, 29 Oct, had been
 // drawn as published from their job ends). The steps that publish nothing (`noMap`, /api/built's

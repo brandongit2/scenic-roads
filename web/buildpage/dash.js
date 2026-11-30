@@ -20,7 +20,7 @@
 // activity.js), and the details.
 
 import { poolSection, termText } from "./pool.js";
-import { LEVELS, HIDDEN_STATES, savedView, PHASE_ABOUT, TILE_STATES, levelOf, mapTargets, busyLanes, finished, finishedTiles, isSlotOf, laneGroups, mapTiles, notRead, packRuns, pastFrom, pastRuns, queuedTiles, jobLinks, jobNumbers, jobRelations, runNumbers, regionWork, regionsShown, rowsWindow, runningTiles, segHref, stageFill, slotName, slotNo, stageSegments, startOf, stepTotals, targetsOf, macSlot, publishedBefore, tileCovers, tileOf, phaseBreakdown, phaseSplit, ALONGSIDE_RULE, WAITS_RULE } from "./sums.js";
+import { BUILT_EVERY_MS, builtAgainMs, LEVELS, HIDDEN_STATES, savedView, PHASE_ABOUT, TILE_STATES, levelOf, mapTargets, busyLanes, finished, finishedTiles, isSlotOf, laneGroups, mapTiles, notRead, packRuns, pastFrom, pastRuns, queuedTiles, jobLinks, jobNumbers, jobRelations, runNumbers, regionWork, regionsShown, rowsWindow, runningTiles, segHref, stageFill, slotName, slotNo, stageSegments, startOf, stepTotals, targetsOf, macSlot, publishedBefore, tileCovers, tileOf, phaseBreakdown, phaseSplit, ALONGSIDE_RULE, WAITS_RULE } from "./sums.js";
 import { fmt } from "./chartmath.js";
 import { h } from "./dom.js";
 import { n, pad, plural, speedWords } from "./words.js";
@@ -458,26 +458,27 @@ function askToCome(m) {
     });
 }
 // Every tile the build's keys record as built, by step (`/api/built`: crate::agent::builtview,
-// each Mac's agent reading the NAS's), asked each `BUILT_EVERY_MS` while the map is drawn; again
-// after `BUILT_SOON_MS` while the agent hasn't read them yet (its first answer after a start, `at`
-// 0, empty: its read begins with that ask), so the map isn't a minute without them (#833 review: a
-// first view drew every queued tile as never built), or hasn't read the catalogues yet (no
-// `catalogue`: no finished tile is published until it has).
+// each Mac's agent reading the NAS's), asked each minute while the map is drawn; sooner while the
+// agent hasn't read them yet (its first answer after a start, `at` 0, empty: its read begins with
+// that ask), so the map isn't a minute without them (#833 review: a first view drew every queued
+// tile as never built), or hasn't read the catalogues yet (no `catalogue`: no finished tile is
+// published until it has): 3 s, doubling to the minute (sums.js builtAgainMs).
 // With them, those that made nothing to publish (`empty`: {step: [index into its list]}, #839),
-// those the latest catalogue publishes (`published`, the same, and its number `catalogue`, #866)
-// and the steps that publish nothing (`no_map`, #1602: their finished tiles not drawn).
-const built = { steps: {}, empty: {}, dropped: null, published: null, catalogue: null, noMap: [], at: 0, asked: 0, asking: false, soon: false };
-const BUILT_EVERY_MS = 60000, BUILT_SOON_MS = 3000;
+// those the latest catalogue publishes (`published`, the same, and its number `catalogue`, #866),
+// the steps that publish nothing (`no_map`, #1602: their finished tiles not drawn) and when the
+// records read were saved (`saved`: a job ended after it isn't in them).
+const built = { steps: {}, empty: {}, dropped: null, published: null, catalogue: null, noMap: [], at: 0, saved: 0, asked: 0, asking: false, again: 0 };
 function askBuilt() {
-  if (built.asking || Date.now() - built.asked < (built.soon ? BUILT_SOON_MS : BUILT_EVERY_MS)) return;
+  if (built.asking || Date.now() - built.asked < (built.again || BUILT_EVERY_MS)) return;
   Object.assign(built, { asking: true, asked: Date.now() });
   ctx.call("/api/built", {}).catch(() => [0, null])
     .then(([code, v]) => {
       built.asking = false;
-      built.soon = !(code === 200 && v?.at && v.catalogue != null);
-      if (built.soon) setTimeout(render, BUILT_SOON_MS);
+      const told = code === 200 && v?.at && v.catalogue != null;
+      built.again = told ? 0 : builtAgainMs(built.again);
+      if (!told) setTimeout(render, built.again);
       if (code === 200 && v?.steps && v.at && (v.at !== built.at || (v.catalogue ?? null) !== built.catalogue)) {
-        Object.assign(built, { steps: v.steps, empty: v.empty || {}, dropped: v.dropped || null, published: v.published || null, catalogue: v.catalogue ?? null, noMap: v.no_map || [], at: v.at });
+        Object.assign(built, { steps: v.steps, empty: v.empty || {}, dropped: v.dropped || null, published: v.published || null, catalogue: v.catalogue ?? null, noMap: v.no_map || [], at: v.at, saved: v.saved });
         render();
       }
     });
@@ -509,7 +510,7 @@ function mapData(m) {
   const running = steadyRunning(runningTiles(runs, m.fc?.each_s, m.now));
   const queued = keepQueued([toCome.ans], () => queuedTiles(toCome.ans));
   const ends = endsHeld();
-  const done = keepDone(ends, from, [built.steps, built.empty, built.dropped, built.published, built.noMap], () => finishedTiles(ends, from, built.steps, built.empty, { published: built.published, dropped: built.dropped, readAt: built.at, noMap: built.noMap }));
+  const done = keepDone(ends, from, [built.steps, built.empty, built.dropped, built.published, built.noMap, built.saved], () => finishedTiles(ends, from, built.steps, built.empty, { published: built.published, dropped: built.dropped, readAt: built.saved, noMap: built.noMap }));
   const runKeys = [...running.keys()].join("\n");
   // (A step counts its tiles to build or publish; every state and level its own, the tiles with
   // nothing to publish too, shown or not. The queued and finished tiles' counts kept while those

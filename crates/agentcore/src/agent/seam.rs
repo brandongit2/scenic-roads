@@ -288,9 +288,6 @@ pub trait Plan: Send + Sync {
     fn task_disk(&self, kind: &str) -> Option<u64>;
     /// Whether `key` is target `t` of `step`'s "none" key: a drop's.
     fn is_none_key(&self, step: &str, t: &str, key: &str) -> bool;
-    /// Whether target `target` of `step` published its output in manifest `m`; None: not a step
-    /// whose output can be empty.
-    fn output_named(&self, step: &str, target: &str, m: &BTreeMap<String, String>) -> Option<bool>;
     /// The published files of target `target` of `step`; None: not a told step's.
     fn output_names(&self, step: &str, target: &str) -> Option<Vec<String>>;
     /// Whether `l` is a file a job of `step` saves for `target`.

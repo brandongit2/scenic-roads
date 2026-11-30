@@ -242,8 +242,9 @@ The Jobs tab's stages are the one exception.
     the latest map names one of its outputs and has each with the file the build has
     (`/api/built`'s `published`, #866: a batch deleting its entry ends a tile's time on the map
     whatever map named it before; a tile built again with new files is still to publish), else
-    completed; one before the catalogues are read, or ended after the keys were read, is completed
-    too (the page asks `/api/built` again within seconds until its answer names a map update).
+    completed; one before the catalogues are read, or ended after the records read were saved
+    (`/api/built`'s `saved`), is completed too (until its answer names a map update the page asks
+    `/api/built` again in 3 s, each wait twice the last, up to the minute).
     The steps that publish nothing (`/api/built`'s `no_map`, from the steps' kinds: the derive and
     fetch steps' work files, bldprep, lake-depth, peaks, pois, pyramids-fill) have no finished
     tiles on the map, in its totals or in its legend's counts; their queued and running tiles are
@@ -273,8 +274,8 @@ The Jobs tab's stages are the one exception.
   end held names it); a step that publishes nothing never was. A solo then draws the queued tile in that map update's
   age colour, fainter than one on the map, under its dotted queued outline, and its card says when
   it was last on the map. Nothing new is in the status for it: `/api/built` and `/api/catalogs`
-  hold both (the page asks `/api/built` again within seconds while the agent's first read is
-  under way). Steps at one spot
+  hold both (the page asks `/api/built` again within seconds, then less often, while the agent's
+  first read is under way). Steps at one spot
   (slope and roads on 6/57/16) are entries of their own, drawn across the whole square as
   diagonal stripes in each step's colour in turn, and each its own card in the stack.
   Its cards (drawn as the Jobs tab's) show the whole stack under

@@ -13794,8 +13794,12 @@ mod tests {
                 f
             }
         };
-        let Frozen { brief: agentcore::pool::records::Brief { manifest: m, keys, epoch, seq }, date, inputs, extents } =
-            frozen;
+        let Frozen {
+            brief: agentcore::pool::records::Brief { manifest: m, keys, epoch, seq, .. },
+            date,
+            inputs,
+            extents,
+        } = frozen;
         let a = inputs::inputs::regions::read::source(&nr, &m).unwrap();
         lap(&format!("reading records (term {epoch}, seq {seq}, regions {})", a.version), &mut t);
         let cache = std::env::var("SCENIC_BENCH_CACHE").ok().map(std::path::PathBuf::from);

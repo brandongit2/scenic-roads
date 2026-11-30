@@ -29,7 +29,7 @@ pub struct Held {
 impl Held {
     /// The brief of records `r`, as `Records::save` writes it to the NAS.
     pub fn of(r: &Records) -> Result<Held> {
-        let brief = Brief { epoch: r.epoch, seq: r.seq, manifest: r.manifest.clone(), keys: r.keys.clone() };
+        let brief = Brief { epoch: r.epoch, seq: r.seq, at: r.at, manifest: r.manifest.clone(), keys: r.keys.clone() };
         let json = serde_json::to_vec(&brief)?;
         Ok(Held { mark: (r.epoch, r.seq), brief: Arc::new(brief), json: Arc::new(json) })
     }

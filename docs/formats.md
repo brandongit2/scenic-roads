@@ -1713,12 +1713,13 @@ the id with the clicked point. A reader takes version 8 only.
   - A member's status rides in its beat (docs/coordination.md §3.1); the lead's
     status (its agent's `status.json`) lists the members' as `helpers` (read as `members` too, task #858) and their heartbeats as `beats`.
 - **The pool** (docs/pool.md):
-  - `state/build/records.json` (`{term, seq, manifest,
+  - `state/build/records.json` (`{term, seq, at, manifest,
     keys, pending, sizes, raw, reflected, rejected, last: {step: {target: lease}}}`; `term` the
-    epoch it was saved in, its key kept for older apps; `sizes`: content name → bytes of the files
+    epoch it was saved in, its key kept for older apps; `at` when it was saved, unix seconds, absent
+    in records saved by an app before task #1602; `sizes`: content name → bytes of the files
     the manifest names, as their jobs wrote them): the lead's newest snapshot, a copy of the one on
     its disk (`agent/pool/records.json`, the same bytes); readers read it alone (`Records::now`).
-    `state/build/brief.json`: `{term, seq, manifest, keys}` of that snapshot, written after it,
+    `state/build/brief.json`: `{term, seq, at, manifest, keys}` of that snapshot, written after it,
     read by readers of those alone (`Brief::now`). `manifest.json`, `jobs.json`, `pending.json`
     and `sizes.json` are the records before the pool (a new pool's first take-up is made from
     them); no lead writes them. The terms' folders (`state/build/term/<E>/`) are neither written nor read, but their

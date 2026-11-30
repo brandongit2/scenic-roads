@@ -326,6 +326,10 @@ pub struct Records {
     pub epoch: u64,
     /// The snapshot's number in its epoch: one more each save, from 1 (0: none saved yet).
     pub seq: u64,
+    /// When it was saved (`save`), unix seconds (0: records saved before it was kept): every job
+    /// whose hand-off they reflect ended by then (the build page's map, crate::agent::builtview).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
     /// Logical name → content name.
     pub manifest: BTreeMap<String, String>,
     /// The keys of the jobs that last succeeded.
@@ -367,10 +371,17 @@ pub struct Brief {
     pub epoch: u64,
     /// The snapshot it's of (`Records::seq`).
     pub seq: u64,
+    /// When that snapshot was saved (`Records::at`; 0: not kept).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
     /// Logical name → content name.
     pub manifest: BTreeMap<String, String>,
     /// The keys of the jobs that last succeeded.
     pub keys: Keys,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 impl Brief {
@@ -445,6 +456,7 @@ impl Records {
             return Err(Unsaved::Kept(anyhow::anyhow!("records of no epoch")));
         }
         self.seq += 1;
+        self.at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         // (The sizes of files the manifest no longer names let go.)
         let named: BTreeSet<&String> = self.manifest.values().collect();
         self.sizes.retain(|c, _| named.contains(c));
@@ -460,11 +472,18 @@ impl Records {
         struct B<'a> {
             term: u64,
             seq: u64,
+            #[serde(skip_serializing_if = "is_zero")]
+            at: u64,
             manifest: &'a BTreeMap<String, String>,
             keys: &'a Keys,
         }
-        let brief =
-            serde_json::to_vec(&B { term: self.epoch, seq: self.seq, manifest: &self.manifest, keys: &self.keys })?;
+        let brief = serde_json::to_vec(&B {
+            term: self.epoch,
+            seq: self.seq,
+            at: self.at,
+            manifest: &self.manifest,
+            keys: &self.keys,
+        })?;
         nas.write_whole(ONE, b)?;
         nas.write_whole(ONE_BRIEF, &brief)
     }

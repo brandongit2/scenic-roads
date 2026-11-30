@@ -80,9 +80,6 @@ impl Plan for ThePlan {
     fn is_none_key(&self, step: &str, t: &str, key: &str) -> bool {
         build::is_none_key(step, t, key)
     }
-    fn output_named(&self, step: &str, target: &str, m: &BTreeMap<String, String>) -> Option<bool> {
-        steps::output_named(step, target, m)
-    }
     fn output_names(&self, step: &str, target: &str) -> Option<Vec<String>> {
         steps::output_names(step, target)
     }

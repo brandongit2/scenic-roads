@@ -3,7 +3,7 @@
 // slots and Macs, and the wait while this Mac hasn't read the build's state.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { levelOf, mapTargets, savedView, busyLanes, finishedTiles, inRings, mapTiles, queuedTiles, regionWork, regionsShown, rowsWindow, stageFill, stageSegments, stepTotals, isSlotOf, laneGroups, macSlot, notRead, packRuns, publishedBefore, pastFrom, pastRuns, jobLinks, runNumbers, SCHED_MIN_SPAN, viewPan, viewRange, viewZoom, READ_RETRY_MS, READ_WAIT_MS, runningTiles, slotName, slotNo, startOf, targetsOf, tileBox, tileCovers, tileOf, topRegion, ringsArea, phaseBreakdown, phaseSplit } from '../../web/buildpage/sums.js';
+import { BUILT_EVERY_MS, builtAgainMs, levelOf, mapTargets, savedView, busyLanes, finishedTiles, inRings, mapTiles, queuedTiles, regionWork, regionsShown, rowsWindow, stageFill, stageSegments, stepTotals, isSlotOf, laneGroups, macSlot, notRead, packRuns, publishedBefore, pastFrom, pastRuns, jobLinks, runNumbers, SCHED_MIN_SPAN, viewPan, viewRange, viewZoom, READ_RETRY_MS, READ_WAIT_MS, runningTiles, slotName, slotNo, startOf, targetsOf, tileBox, tileCovers, tileOf, topRegion, ringsArea, phaseBreakdown, phaseSplit } from '../../web/buildpage/sums.js';
 
 test('map: tiles from targets, their squares', () => {
   assert.deepEqual(tileOf('6/10/15'), { z: 6, x: 10, y: 15 });
@@ -86,8 +86,19 @@ test('map: a tile is published by the catalogue alone, whatever the history hold
     'lo 3/0/0': 'published',
     'terrain-root 0/0/0': 'published', // a root step's, its root tile
   });
-  // (Ended by the keys' read: the catalogue's word holds.)
+  // (Ended by the records' save: the catalogue's word holds.)
   assert.equal(states(finishedTiles(ends, 0, built, {}, { published, readAt: readAt + 10 }))['pack 6/1/3'], 'published');
+  // (Review: ended before the keys were read but after the records read were saved, its hand-off
+  // not in them: by the save's time (/api/built's `saved`), not the read's (`at`).)
+  const answer = { at: readAt + 60, saved: readAt };
+  assert.equal(states(finishedTiles(ends, 0, built, {}, { published, readAt: answer.saved }))['pack 6/1/3'], 'completed');
+});
+
+test('map: /api/built asked again in 3 s, doubling to the minute, until it names a map update (#1602 review)', () => {
+  const waits = [];
+  for (let w = 0, i = 0; i < 8; i++) waits.push((w = builtAgainMs(w)));
+  assert.deepEqual(waits, [3000, 6000, 12000, 24000, 48000, 60000, 60000, 60000]);
+  assert.equal(BUILT_EVERY_MS, 60000);
 });
 
 test('map: a step that publishes nothing has no finished tiles; its queued and running ones stay (#1602)', () => {

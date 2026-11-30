@@ -1949,7 +1949,9 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
   coordinator keeps the last and the one before. Asked once a forecast.
   `POST /api/built` (no key) answers the map's finished tiles: every tile target the build's keys
   record, by step, `empty` (targets whose files the manifest doesn't name), `dropped`, `no_map`
-  (the steps that publish nothing: `Plan::publishes`, a step's kind not `Pack`), and `published`
+  (every step of the table that publishes nothing: `Plan::publishes`, a step's kind not `Pack`),
+  `at` (when the keys were read) and `saved` (when the records read were saved: their `at`, or
+  when read for records that don't keep it), and `published`
   (the targets the map has as built: each of their outputs' names with the manifest's file) and
   `catalogue` once the agent's view of the map has read the map's log.
   `POST /api/catalogs` (no key; `agent::cataloguesview`) answers the map's age controls: each batch

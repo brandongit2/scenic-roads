@@ -1029,7 +1029,7 @@ commit; re-exports at the old paths as before.
         plan is opaque, and what it reads, or hands in, is the runtime's data.
         - **`seam::Plan`, the questions:** of the steps table (`step_names`, `is_step`, `shared`,
           `answered`, `alone`, `records_only`, `fetches`, `publishes`, `cost_version`, `sources_naming` (needs'
-          `source_secs`), `noun`, `said`, `task_kinds`, `task_disk`, `is_none_key`, `output_named`,
+          `source_secs`), `noun`, `said`, `task_kinds`, `task_disk`, `is_none_key`,
           `output_names`, `saves`, `outside`, `outside_by`, `read_steps`, `read_targets_passing`,
           `input_readers`, `table_json`); of build.rs (`reads_sources`,
           `reads_lakefill`, `catalogue_waits_for`, `job_of`, `worldwide_steps`, `fold`,

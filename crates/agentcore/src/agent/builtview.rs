@@ -5,7 +5,7 @@
 //! Mac reads the same file, so each Mac's page draws the same tiles.
 //!
 //! With each step's tiles, those that made nothing for the map (task #839): a target recorded built
-//! whose published files (crate::agent::steps::output_named) the manifest doesn't name, e.g. a deep
+//! none of whose published files (`outputs_of`) the manifest names, e.g. a deep
 //! tile with no fine data there (terrain::terrain_deep, `PRESENCE`), sent as `empty: {step: [i]}`,
 //! indexes into the step's list (6,276 of terrain-deep's 7,243 in term 599's brief, 29 Oct: ~50 KB on 247 KB). The keys and the
 //! manifest come from one brief: the one the lead's coordinator serves, in process
@@ -22,7 +22,8 @@
 //! published, their drop runs' job ends taken as published once a later catalogue came. Every step
 //! with tile targets that makes what the map serves (`Plan::publishes`) tells its files by name;
 //! the others, the derive and fetch steps' work files, publish nothing, sent as `no_map: [step]`
-//! (task #1602).
+//! (task #1602). With them, `saved`: when the records read were saved (crate::pool::records::Records::at),
+//! so the page takes a job ended after it as not counted in them.
 //!
 //! Read only while a page asks (`ask`): a thread of its own reads the brief again when its last read
 //! is older than `EVERY` (the one its coordinator holds, in process; the NAS's while it holds none);
@@ -93,27 +94,17 @@ pub fn dropped_of(the_plan: &dyn Plan, keys: &Keys) -> BTreeMap<String, Vec<Stri
     out
 }
 
-/// Each step's tiles in `steps` (`tiles_of`) that made nothing to publish: indexes into its list of
-/// the targets whose published files manifest `m` doesn't name (crate::agent::steps::output_named);
-/// a step whose files aren't told by name, or with none such, left out.
-pub fn empty_of(
-    the_plan: &dyn Plan,
-    steps: &BTreeMap<String, Vec<String>>,
-    m: &BTreeMap<String, String>,
-) -> BTreeMap<String, Vec<usize>> {
-    let mut out = BTreeMap::new();
-    for (step, tiles) in steps {
-        let none: Vec<usize> = tiles
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| the_plan.output_named(step, t, m) == Some(false))
-            .map(|(i, _)| i)
-            .collect();
-        if !none.is_empty() {
-            out.insert(step.clone(), none);
-        }
-    }
-    out
+/// Each told step's tiles (`outputs_of`) that made nothing to publish: indexes into its list of the
+/// tiles none of whose published files the manifest names; a step with none such left out.
+pub fn empty_of(outs: &BTreeMap<String, Vec<Option<Outputs>>>) -> BTreeMap<String, Vec<usize>> {
+    let made_none = |o: &Outputs| o.iter().all(|(_, file)| file.is_none());
+    outs.iter()
+        .filter_map(|(step, tiles)| {
+            let none: Vec<usize> =
+                tiles.iter().enumerate().filter(|(_, o)| o.as_ref().is_some_and(made_none)).map(|(i, _)| i).collect();
+            (!none.is_empty()).then(|| (step.clone(), none))
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -126,8 +117,20 @@ struct Read {
     dropped: Arc<BTreeMap<String, Vec<String>>>,
     /// The told steps' tiles' outputs as the manifest had them (`outputs_of`).
     outs: Arc<BTreeMap<String, Vec<Option<Outputs>>>>,
-    no_map: Arc<Vec<String>>,
+    /// When the records read were saved (`saved_of`).
+    saved: u64,
     error: Option<String>,
+}
+
+/// When records whose brief says `at` (crate::pool::records::Brief::at), read at `now`, were saved:
+/// `at`; a brief that doesn't keep it (records saved by an app before it), when it was read, the
+/// latest it can be.
+pub fn saved_of(at: u64, now: u64) -> u64 {
+    if at > 0 {
+        at
+    } else {
+        now
+    }
 }
 
 /// A tile's outputs as the build has them: each of its published files' names
@@ -179,10 +182,11 @@ pub fn published_of(
         .collect()
 }
 
-/// The steps in `steps` (`tiles_of`) that publish nothing (`Plan::publishes`: a derive or fetch
-/// step's work files): the page draws their tiles only while queued or under way.
-pub fn no_map_of(the_plan: &dyn Plan, steps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    steps.keys().filter(|s| !the_plan.publishes(s)).cloned().collect()
+/// Every step of the plan's table that publishes nothing (`Plan::publishes`: a derive, fetch,
+/// publish or upkeep step's), whether the keys record any tile of it or not: the page draws their
+/// tiles only while queued or under way.
+pub fn no_map_of(the_plan: &dyn Plan) -> Vec<String> {
+    the_plan.step_names().into_iter().filter(|s| !the_plan.publishes(s)).map(String::from).collect()
 }
 
 pub struct BuiltView {
@@ -221,9 +225,10 @@ impl BuiltView {
     }
 
     /// A page's ask: the reader started when it isn't running and the keys weren't read in the last
-    /// `EVERY` (and the catalogues' reader, when due); the last read: `{at, steps: {step: [z/x/y]},
-    /// empty: {step: [i]}, dropped: {step: [z/x/y]}, no_map: [step], error}`, with `published:
-    /// {step: [i]}` and `catalogue` once the catalogues are read.
+    /// `EVERY` (and the catalogues' reader, when due); the last read: `{at, saved, steps: {step:
+    /// [z/x/y]}, empty: {step: [i]}, dropped: {step: [z/x/y]}, no_map: [step], error}` (`at` when the
+    /// keys were read, `saved` when the records read were saved: a job ended after it isn't in
+    /// them), with `published: {step: [i]}` and `catalogue` once the catalogues are read.
     pub fn ask(self: &Arc<Self>) -> Value {
         let due = self.read.lock().unwrap().read.is_none_or(|t| t.elapsed() >= EVERY);
         if due && !self.reading.swap(true, Ordering::SeqCst) {
@@ -240,20 +245,12 @@ impl BuiltView {
             cv.wake();
             cv.files()
         });
-        let (at, steps, empty, dropped, outs, no_map, error) = {
+        let (at, saved, steps, empty, dropped, outs, error) = {
             let r = self.read.lock().unwrap();
-            (
-                r.at,
-                r.steps.clone(),
-                r.empty.clone(),
-                r.dropped.clone(),
-                r.outs.clone(),
-                r.no_map.clone(),
-                r.error.clone(),
-            )
+            (r.at, r.saved, r.steps.clone(), r.empty.clone(), r.dropped.clone(), r.outs.clone(), r.error.clone())
         };
-        let mut a = serde_json::json!({ "at": at, "steps": *steps, "empty": *empty, "dropped": *dropped,
-            "no_map": *no_map, "error": error });
+        let mut a = serde_json::json!({ "at": at, "saved": saved, "steps": *steps, "empty": *empty,
+            "dropped": *dropped, "no_map": no_map_of(self.the_plan), "error": error });
         if let Some((n, files)) = files {
             a["published"] = serde_json::json!(published_of(&outs, |nh| files.get(&nh).copied()));
             a["catalogue"] = n.into();
@@ -273,23 +270,21 @@ impl BuiltView {
             Some(h) => Ok(h.brief),
             None => crate::pool::records::Brief::now(&self.root).map(Arc::new),
         };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let got = brief.map(|b| {
             let steps = tiles_of(self.the_plan, &b.keys);
-            let empty = empty_of(self.the_plan, &steps, &b.manifest);
             let outs = outputs_of(self.the_plan, &steps, &b.manifest);
-            let no_map = no_map_of(self.the_plan, &steps);
-            (steps, empty, dropped_of(self.the_plan, &b.keys), outs, no_map)
+            (empty_of(&outs), dropped_of(self.the_plan, &b.keys), steps, outs, saved_of(b.at, now))
         });
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut r = self.read.lock().unwrap();
         r.read = Some(Instant::now());
         match got {
-            Ok((s, e, d, o, n)) => {
+            Ok((e, d, s, o, saved)) => {
                 r.steps = Arc::new(s);
                 r.empty = Arc::new(e);
                 r.dropped = Arc::new(d);
                 r.outs = Arc::new(o);
-                r.no_map = Arc::new(n);
+                r.saved = saved;
                 r.at = now;
                 r.error = None;
             }
@@ -336,7 +331,10 @@ mod tests {
         assert!(a["error"].is_null() && a["at"].as_u64().unwrap() > 0);
         assert_eq!(a["empty"], serde_json::json!({ "terrain-deep": [0] }), "no pack named: nothing to publish");
         assert!(a.get("published").is_none(), "no catalogues told: not said");
-        assert_eq!(a["no_map"], serde_json::json!([]), "terrain-deep publishes");
+        let no_map: Vec<String> = serde_json::from_value(a["no_map"].clone()).unwrap();
+        assert!(no_map.contains(&"bldprep".to_string()) && !no_map.contains(&"terrain-deep".to_string()));
+        // (Records saved by an app before `at`: when read, the latest they can be.)
+        assert_eq!(a["saved"], a["at"]);
         let mut k = Keys::default();
         k.record("terrain-deep", &[("10/1/2".into(), "k1".into())]);
         let none = super::super::steps::none_key("terrain-deep", "10/3/4").unwrap();
@@ -370,12 +368,17 @@ mod tests {
         ]
         .into();
         let steps = tiles_of(crate::agent::seam::for_tests(), &k);
-        let e = empty_of(crate::agent::seam::for_tests(), &steps, &m);
+        let plan = crate::agent::seam::for_tests();
+        let e = empty_of(&outputs_of(plan, &steps, &m));
         assert_eq!(e["terrain-deep"], [0, 2], "10/1/2 and 10/5/6 made no pack");
         assert_eq!(e.len(), 1, "slope-deep's, terrain-hi's and the root's are named: {e:?}");
         let mut no_root = m.clone();
         no_root.remove("layers/terrain/root/0-0-0");
-        assert_eq!(empty_of(crate::agent::seam::for_tests(), &steps, &no_root)["terrain-root"], [0], "the root's told");
+        assert_eq!(empty_of(&outputs_of(plan, &steps, &no_root))["terrain-root"], [0], "the root's told");
+        // (One of a tile's files made is something to publish.)
+        let outs: BTreeMap<String, Vec<Option<Outputs>>> =
+            [("pack".to_string(), vec![Some(vec![(1, None), (2, Some(20))]), Some(vec![(3, None)]), None])].into();
+        assert_eq!(empty_of(&outs)["pack"], [1], "one made: not empty; none: empty; not told: neither");
     }
 
     #[test]
@@ -387,7 +390,7 @@ mod tests {
         let steps = tiles_of(crate::agent::seam::for_tests(), &k);
         assert_eq!(steps["terrain-hi"], ["6/21/18"], "the drop's left out: {steps:?}");
         assert!(!steps.contains_key("terrain-deep"), "a deep drop too");
-        let e = empty_of(crate::agent::seam::for_tests(), &steps, &BTreeMap::new());
+        let e = empty_of(&outputs_of(crate::agent::seam::for_tests(), &steps, &BTreeMap::new()));
         assert_eq!(e["terrain-hi"], [0], "no hi tiles made: listed, nothing to publish");
     }
 
@@ -471,12 +474,43 @@ mod tests {
         let map: BTreeMap<u64, u64> = [(1, 10), (2, 20), (4, 40), (5, 49), (7, 70), (8, 80)].into();
         let p = published_of(&outs, |n| map.get(&n).copied());
         assert_eq!(p["pack"], [0], "1: an older file; 2: none on the map; 3: a drop to publish; 4: not told");
-        let steps: BTreeMap<String, Vec<String>> =
-            ["bldprep", "pack", "lake-depth", "terrain-root", "pyramids-fill"].map(|s| (s.to_string(), vec![])).into();
-        assert_eq!(
-            no_map_of(crate::agent::seam::for_tests(), &steps),
-            ["bldprep", "lake-depth", "pyramids-fill"],
-            "a derive or fetch step's"
-        );
+    }
+
+    /// Task #1602 review: every step of the table that publishes nothing, recorded or not (a no-map
+    /// step with no tile recorded, or only drops', had its ends drawn as completed).
+    #[test]
+    fn no_map_is_the_tables_steps_that_publish_nothing() {
+        let plan = crate::agent::seam::for_tests();
+        let n = no_map_of(plan);
+        for s in ["bldprep", "lake-depth", "peaks", "pois", "pyramids-fill"] {
+            assert!(n.iter().any(|x| x == s), "{s}: {n:?}");
+        }
+        for s in ["pack", "lo", "terrain-root", "terrain-deep", "unit", "bldtiles"] {
+            assert!(!n.iter().any(|x| x == s), "{s} publishes: {n:?}");
+        }
+        assert_eq!(n.len(), plan.step_names().iter().filter(|s| !plan.publishes(s)).count());
+        // (The keys record none of them, the view says them all the same.)
+        let d = tempfile::tempdir().unwrap();
+        let v = BuiltView::new(plan, &store::nasfs::NasRoot::local_for_test(d.path()), None);
+        v.refresh();
+        assert_eq!(v.ask()["no_map"], serde_json::json!(n));
+    }
+
+    /// Task #1602 review: the records read are as saved, not as read: a job ended after their save
+    /// isn't in them.
+    #[test]
+    fn saved_is_the_records_own_time() {
+        assert_eq!(saved_of(1_000, 2_000), 1_000, "the records' own");
+        assert_eq!(saved_of(0, 2_000), 2_000, "not kept: when read");
+        let d = tempfile::tempdir().unwrap();
+        let nas = store::nasfs::NasRoot::local_for_test(d.path());
+        let mut r = crate::pool::records::Records { epoch: 1, ..Default::default() };
+        r.save(&nas, &|_| Ok(())).unwrap();
+        assert!(r.at > 0);
+        let b = crate::pool::records::Brief::now(&nas).unwrap();
+        assert_eq!(b.at, r.at, "the brief keeps its records' save time");
+        let v = BuiltView::new(crate::agent::seam::for_tests(), &nas, None);
+        v.refresh();
+        assert_eq!(v.ask()["saved"].as_u64(), Some(r.at));
     }
 }
