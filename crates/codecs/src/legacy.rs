@@ -114,7 +114,7 @@ pub use roadcore::sections::{RailRel, RoadRec, Sub9};
 /// ways `idx` (in base-pack order). Its per-vertex and per-sample sections are streamed from the
 /// folder's arrays (memory-mapped) a way at a time: what it holds is per way (its record, strings,
 /// z9 sub-tile, rail relation and its run of samples), never a copy of the tile's vertices or
-/// samples (built whole, a dense z6 tile's 164M vertices had held 9.6 GB).
+/// samples.
 pub fn write_base(lg: &Legacy, unit: TileId, idx: &[u32], built: &str, path: &Path) -> Result<()> {
     let all = lg.ways.ways();
     let verts = lg.ways.verts();
@@ -294,8 +294,8 @@ mod tests {
         );
     }
 
-    /// The base pack as the sections were built before they were streamed: each section whole, in
-    /// memory (what `write_base` writes must be byte for byte the same).
+    /// The base pack with each section built whole in memory, a plain reference (what
+    /// `write_base` writes must be byte for byte the same).
     fn whole(lg: &Legacy, unit: TileId, idx: &[u32], built: &str, path: &Path) {
         let all = lg.ways.ways();
         let verts = lg.ways.verts();

@@ -429,7 +429,12 @@ fn terrain_packs(src: &ReadFrom, want: &[(u8, u32, u32)]) -> BTreeMap<String, Ve
 }
 
 /// A tile read, handed on as it comes (`terrain_tiles`, `read_tiles`).
-type Sink<'a> = dyn FnMut((u8, u32, u32), Vec<u8>) -> Result<()> + 'a;
+type Sink<'a> = dyn FnMut((u8, u32, u32), &[u8]) -> Result<()> + 'a;
+
+/// Where entry `e`'s blob lies in a span read from offset `s0`.
+fn blob_in(e: &store::pack::Entry, s0: u64) -> std::ops::Range<usize> {
+    (e.offset - s0) as usize..(e.offset - s0) as usize + e.len as usize
+}
 
 /// The terrain's tiles `by_pack` (`terrain_packs`) that it has, for box `b`, each handed to `sink`
 /// as it's read, a pack at a time (each a part of `reading`): from this Mac's whole copy of a
@@ -463,7 +468,8 @@ fn terrain_tiles(
 /// neighbours under `SPAN_GAP` apart read together (up to `SPAN_MAX`), as many spans at once as
 /// there are threads, each blob checked against its checksum as `PackIndex::read_blob` does;
 /// each span's bytes counted in `nas` as it's read (a pack read from the NAS: a local one's reads
-/// count for nothing). What it holds is the spans under way, never the pack's tiles at once.
+/// count for nothing). What it holds is the spans under way (their buffers alone: each blob goes
+/// on as a slice of its span's), never the pack's tiles at once.
 fn read_tiles(
     pf: &PlainFile,
     idx: &PackIndex,
@@ -493,31 +499,30 @@ fn read_tiles(
         r.more(spans.iter().map(|(s0, s1, _)| s1 - s0).sum());
     }
     for batch in spans.chunks(rayon::current_num_threads().max(1)) {
-        let read: Vec<Result<Vec<((u8, u32, u32), Vec<u8>)>>> = batch
+        // (Each span's buffer, its blobs handed on as slices of it.)
+        let read: Vec<Result<Vec<u8>>> = batch
             .par_iter()
             .map(|(s0, s1, v)| {
                 let b = pf.read_at(*s0, (s1 - s0) as usize)?;
                 if let Some(r) = nas {
                     r.read(s1 - s0);
                 }
-                v.iter()
-                    .map(|(e, t)| {
-                        let blob = b[(e.offset - s0) as usize..(e.offset - s0) as usize + e.len as usize].to_vec();
-                        anyhow::ensure!(
-                            store::naming::xxh3(&blob) == e.hash,
-                            "tile {}/{}/{}: checksum mismatch (a damaged pack or read)",
-                            t.0,
-                            t.1,
-                            t.2
-                        );
-                        Ok((*t, blob))
-                    })
-                    .collect()
+                for (e, t) in v {
+                    anyhow::ensure!(
+                        store::naming::xxh3(&b[blob_in(e, *s0)]) == e.hash,
+                        "tile {}/{}/{}: checksum mismatch (a damaged pack or read)",
+                        t.0,
+                        t.1,
+                        t.2
+                    );
+                }
+                Ok(b)
             })
             .collect();
-        for r in read {
-            for (t, blob) in r? {
-                sink(t, blob)?;
+        for ((s0, _, v), b) in batch.iter().zip(read) {
+            let b = b?;
+            for (e, t) in v {
+                sink(*t, &b[blob_in(e, *s0)])?;
             }
         }
     }
@@ -581,9 +586,10 @@ fn stage_reading(
         .collect();
     let read_grids = grids.iter().filter(|g| g.1.exists()).count();
     reading.plan(by_pack.len() + grids.iter().map(|g| g.2.len()).sum::<usize>(), read_grids);
-    // The terrain's tiles written to the archive as they're read, a pack at a time (its index
-    // sorts them: roadcore::archive), never held together (a dense z6 tile's deep tiles under its
-    // roads were 12 GB); its z11 tiles decoded into the grid's terrain as they come.
+    // The terrain's tiles written to the archive as they're read (`read_tiles`: a span a thread at
+    // most; the archive's index sorts them, roadcore::archive), so the deep tiles under a dense z6
+    // tile's roads are never in memory together; its z11 tiles decoded into the grid's terrain as
+    // they come.
     let idx = roadcore::grid::GridIndex::new(tiles);
     let tiles = idx.tiles.clone();
     st.grid_tiles = tiles.len();
@@ -592,10 +598,10 @@ fn stage_reading(
     let tmp = dir.join(format!("{file}.tmp"));
     let mut w = ArchiveWriter::create(&tmp, r#"{"format":"webp","encoding":"terrarium"}"#)?;
     terrain_tiles(src, b, by_pack, reading, &mut |(z, x, y), blob| {
-        w.add(z, x, y, &blob, blob.len())?;
+        w.add(z, x, y, blob, blob.len())?;
         st.terrain_tiles += 1;
         if let Some(s) = idx.slot(x as i64, y as i64).filter(|_| z == 11) {
-            let e = decode_terrain(&blob).with_context(|| format!("terrain 11/{x}/{y}"))?;
+            let e = decode_terrain(blob).with_context(|| format!("terrain 11/{x}/{y}"))?;
             for (o, v) in terr[s * CELLS..(s + 1) * CELLS].iter_mut().zip(e) {
                 *o = v.round().clamp(-500.0, 9000.0) as i16;
             }
@@ -759,6 +765,22 @@ mod tests {
             ["terrain.tiles", "grid.terrain.i16", "grid.idx"].map(|f| std::fs::read(dir.join(f)).unwrap())
         };
         let plain = staged(&ReadFrom::Manifest(&out, None), "plain");
+        // The grid's terrain: each z11 tile staged decoded into its slot (123 m), the rest 0.
+        let grid: Vec<[u32; 2]> = bytemuck::pod_collect_to_vec(&plain[2]);
+        let terr: Vec<i16> = bytemuck::pod_collect_to_vec(&plain[1]);
+        assert_eq!(terr.len(), grid.len() * CELLS);
+        let packs = [(x6, y6), (x6 + 1, y6), (x6, y6 + 1)];
+        let mut decoded = 0;
+        for (s, t) in grid.iter().enumerate() {
+            let cells = &terr[s * CELLS..(s + 1) * CELLS];
+            if packs.contains(&(t[0] >> 5, t[1] >> 5)) {
+                assert!(cells.iter().all(|&v| v == 123), "11/{}/{}: its staged height", t[0], t[1]);
+                decoded += 1;
+            } else {
+                assert!(cells.iter().all(|&v| v == 0), "11/{}/{}: none staged", t[0], t[1]);
+            }
+        }
+        assert!(decoded > 32 * 32, "{decoded} z11 tiles decoded");
         let here = staged(&ReadFrom::Manifest(&out, Some(&blobs)), "here");
         assert!(plain == here, "staged the same");
         // Its own pack copied here whole: its bytes counted, its reads after that not.
@@ -786,9 +808,9 @@ mod tests {
     }
 
     /// A pack's tiles reach the archive as their spans are read, a thread's span at a time, never
-    /// the pack's wanted tiles held together (task #1263: a dense z6 tile's deep tiles under its
-    /// roads were 12 GB, held whole before the archive was written): the first tile is handed on
-    /// before most of the pack is read, and every tile comes once, in the pack's order, checked.
+    /// the pack's wanted tiles held together (a dense z6 tile's deep tiles under its roads reach
+    /// GBs): the first tile is handed on before most of the pack is read, and every tile comes
+    /// once, in the pack's order, checked.
     #[test]
     fn a_packs_tiles_are_handed_on_as_its_spans_are_read() {
         let d = tempfile::tempdir().unwrap();
@@ -842,7 +864,7 @@ mod tests {
         let mut read_at_first = None;
         read_tiles(&pf, &idx, &want, Some(&r), &mut |t, b| {
             read_at_first.get_or_insert(r.at.load(Relaxed));
-            assert!(b == blob(t.1, t.2), "{t:?}");
+            assert!(b == &blob(t.1, t.2)[..], "{t:?}");
             got.push(t);
             Ok(())
         })

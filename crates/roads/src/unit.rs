@@ -1,6 +1,6 @@
 //! base(U) (docs/steps.md): one z6 tile's base pack, from its OSM extract, by the z6 tile's programs run on
 //! a z6 tile folder (`extract`, `elev`, `areaflags`, `tile … elev`, `scenic-metrics`), then its arrays as
-//! a base pack (`legacy::base_sections`) for the ways the z6 tile owns (first
+//! a base pack (`legacy::write_base`) for the ways the z6 tile owns (first
 //! vertex inside it) that touch the coverage, with the pass's worldwide road values.
 //!
 //! Before the expensive steps the folder is cut down to the ways that touch the coverage (whoever

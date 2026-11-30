@@ -153,6 +153,20 @@ mod tests {
         let m = t.meta();
         assert_eq!(m["bounds"], serde_json::json!([0.0, 0.0, 0.01, 0.018]));
         assert_eq!(m["elev_hist_10m_km"].as_array().unwrap().len(), BANDS);
+        // A segment's band is its midpoint's height in metres (dm × 0.05 for the two ends'
+        // mean), worked out by hand: 9.5 m and 9.9 m → 9.7 m, band 0; 9.9 m and 10.3 m → 10.1 m,
+        // band 1; a road's way added alone (`add_way`) as `of` adds it.
+        let elev: Vec<u16> = [95, 99, 103].iter().map(|&d| roadcore::elev::to_u16(d)).collect();
+        let s = Summary::of(&[way(0, 3, class::PRIMARY, 0)], &verts[..3], Elevs(&elev));
+        assert!(
+            (s.hist[0] - seg / 1000.0).abs() < 1e-9 && (s.hist[1] - seg / 1000.0).abs() < 1e-9,
+            "{:?}",
+            &s.hist[..3]
+        );
+        assert_eq!((s.elev_min, s.elev_max), (9.5, 10.3));
+        let mut w = Summary::default();
+        w.add_way(&way(0, 3, class::PRIMARY, 0), &verts[..3], Elevs(&elev));
+        assert_eq!((w.hist, w.elev_min, w.elev_max), (s.hist.clone(), s.elev_min, s.elev_max));
         // Nothing at all: zero bounds, not inverted ones.
         assert_eq!(Summary::default().meta()["bounds"], serde_json::json!([0.0, 0.0, 0.0, 0.0]));
     }
