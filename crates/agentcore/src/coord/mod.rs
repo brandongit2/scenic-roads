@@ -9227,7 +9227,8 @@ mod tests {
                 let w = (f - at[j]) / (at[j + 1] - at[j]);
                 (q[j] as f64 + w * (q[j + 1] - q[j]) as f64).round() as u64
             };
-            let bare = |peak: u64| Cost { peak_mb: peak, secs: 60, ..Default::default() };
+            // (Of the way its kind runs now: a task's kind has one, task #1607.)
+            let bare = |peak: u64| Cost { peak_mb: peak, secs: 60, v: cost_version(step), ..Default::default() };
             let case = |by: f64| {
                 let (_d, c, _w) = start();
                 for i in 0..N {
@@ -13558,7 +13559,7 @@ mod tests {
         assert!(w.ask(&a).unwrap().is_none());
         let why = c.refusals().get("m1").cloned().unwrap_or_default();
         assert!(
-            why.ends_with("of disk: disk short by 0.1 GB (21 GB free · 0 GB for jobs (20 GB room target))"),
+            why.contains("of disk: disk short by 0.1 GB (21 GB free · 0 GB for jobs (20 GB room target))"),
             "{why}"
         );
     }

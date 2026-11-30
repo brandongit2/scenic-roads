@@ -7718,6 +7718,8 @@ mod tests {
         // (The child: "<root> <scratch> <x/y,…>", its z10 tiles made as slope-deep's job makes them.)
         const CHILD: &str = "SCENIC_TEST_SLOPE_DEEP";
         if let Some(v) = std::env::var_os(CHILD) {
+            // (Its memory sampled from here, as a job's from its start: `job_measured`.)
+            jobrt::sys::reset_group_peak();
             let v = v.into_string().unwrap();
             let a: Vec<&str> = v.split(' ').collect();
             let root = store::nasfs::NasRoot::local_for_test(std::path::Path::new(a[0]));
@@ -8131,6 +8133,8 @@ mod tests {
     /// reads and what the step noted since its start, the threads, and as Cost reads them back.
     #[test]
     fn done_line_carries_sizes() {
+        // (Its memory sampled from here, as a job's from its start: `job_measured`.)
+        jobrt::sys::reset_group_peak();
         let t = super::cost_start("terrain-hi", "6/33/22");
         store::nasio::read(4096);
         buildstore::costin::set("ways", 12);
