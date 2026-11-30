@@ -1808,6 +1808,13 @@ pub struct Info {
     /// A task's: the step whose jobs offer it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<String>,
+    /// The steps whose targets it reads (`read_steps`), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// The inputs it reads that are no step's targets (its `Read::Input`s' names), in its row's
+    /// order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 /// Every step's row, in the table's order, then every task's (`of` its step).
@@ -1821,6 +1828,15 @@ pub fn table() -> Vec<Info> {
         stage: s.stage.into(),
         place: every::place(super::theplan::the_plan(), s.name),
         of: None,
+        reads: read_steps(s.name).into_iter().map(|(r, _)| r.to_string()).collect(),
+        inputs: s
+            .reads
+            .iter()
+            .filter_map(|r| match *r {
+                Read::Input { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect(),
     });
     let tasks = TASKS.iter().map(|t| {
         let s = row(t.step).expect("a task's step has a row");
@@ -1833,9 +1849,17 @@ pub fn table() -> Vec<Info> {
             stage: s.stage.into(),
             place: Place::Any,
             of: Some(t.step.into()),
+            reads: Vec::new(),
+            inputs: Vec::new(),
         }
     });
     steps.chain(tasks).collect()
+}
+
+/// The steps table as `/api/steps` serves it and `scenic steps --json` prints it: every row
+/// (`table`) and the stages (`STAGES`). docs/diagram/page.py draws it.
+pub fn table_json() -> serde_json::Value {
+    serde_json::json!({ "steps": table(), "stages": STAGES })
 }
 
 /// Whether `step`'s jobs only change build records (`Step::records_only`).

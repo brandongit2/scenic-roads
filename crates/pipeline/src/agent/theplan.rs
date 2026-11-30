@@ -109,7 +109,7 @@ impl Plan for ThePlan {
         steps::input_readers(name).collect()
     }
     fn table_json(&self) -> serde_json::Value {
-        serde_json::json!({ "steps": steps::table(), "stages": steps::STAGES })
+        steps::table_json()
     }
     fn reads_sources(&self, step: &str) -> bool {
         build::reads_sources(step)

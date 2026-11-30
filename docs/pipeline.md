@@ -57,8 +57,9 @@ templated from its row (its `id`, `steps::said`, `counted`):
 | an event | `{who} finished {job's name} in {time}` | "m4 finished unit 6/33/22 (unit: 6 z6 tiles) in 10 min" |
 
 The build page, the menu bar and `scenic status` have no words of their own for a step: the page
-reads the table from the coordinator (`POST /api/steps`: every row and the stages), `scenic
-steps` prints it.
+reads the table from the coordinator (`POST /api/steps`: every row and the stages, each row with
+the steps whose targets it reads and its other inputs' names, `steps::table_json`), `scenic
+steps` prints it, and docs/diagram/page.py draws it (`scenic steps --json`).
 
 ## 3. The table
 

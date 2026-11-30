@@ -958,11 +958,11 @@ fn status(places: &cli::Places, flags_since: Option<u64>) -> Result<()> {
 fn steps(json: bool) -> Result<()> {
     use agent::every::Place;
     use pipeline::agent::steps::{self, Kind, Scope};
-    let rows = steps::table();
     if json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "steps": rows, "stages": steps::STAGES }))?);
+        println!("{}", serde_json::to_string_pretty(&steps::table_json())?);
         return Ok(());
     }
+    let rows = steps::table();
     let kind = |k: Kind| match k {
         Kind::Fetch => "fetch",
         Kind::Derive => "derive",

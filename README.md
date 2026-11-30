@@ -237,6 +237,7 @@ coordinator (`docs/coordinator.md`, `docs/pool.md`). The build runs on a Mac whi
 | `docs/research/` | The data-source research of November 2026: terrain, bathymetry and 3D buildings, an index and regional reports each (its README says how they were made). |
 | `docs/proposals/inputs-in-the-repo.md` | An idea not adopted: inputs committed to the repository, big outputs pinned by a lock file. |
 | `docs/polar.md` | The polar caps past 85° (planned: built and tested, not yet in the live build). |
+| `docs/diagram/pipeline.html` | The pipeline diagram, one page drawn from the code: where the data lives, who builds it, each stage's steps, the curated inputs. Rebuilt with `python3 docs/diagram/page.py` (it runs `scenic steps --json`) and committed with the change; `crates/pipeline/tests/diagram.rs` fails while it differs. |
 | `web/maplibre/FORK.md` | Our MapLibre changes. |
 
 Phases, known gaps, risks and decisions are on the task board.
