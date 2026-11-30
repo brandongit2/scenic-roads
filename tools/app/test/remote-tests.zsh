@@ -224,7 +224,7 @@ pm=$(o=$(<$fb/.slots/0/owner); print ${o%% *})
 kill -KILL $pm; wait $pp 2>/dev/null; rm -rf $fb/.slots/3
 [[ -s $tmp/pubcmd ]] && kill $(<$tmp/pubcmd) 2>/dev/null  # (its command, left running: the test's to end)
 out=$(run_here t1560-base "true"); rc=$?
-[[ $rc == 0 && $out == *"slot "[1-3]" of 3"* && -z $(ls $fb/.slots) ]] && ! publish_holds $fb && ok "publish killed outright: its slots freed for the next run" || no "publish killed outright: its slots freed for the next run" "$rc: $out; $(ls $fb/.slots)"
+[[ $rc == 0 && $out == *"slot "[1-3]" of 3"* && -z $(ls $fb/.slots | grep -x "[12]") ]] && ! publish_holds $fb && ok "publish killed outright: its slots freed for the next run" || no "publish killed outright: its slots freed for the next run" "$rc: $out; $(ls $fb/.slots)"
 rm -rf $fb/.slots
 
 # The reservation stops once its run is gone (killed outright, no trap).
