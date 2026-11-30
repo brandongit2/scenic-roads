@@ -4,7 +4,7 @@ Each Mac's agent, the map server and its mirror (on the Mac mini alone), and the
 
 **Each Mac's agent.** Every Mac runs the agent (`scenic agent`, set up by `tools/app/install.sh`), a
 member of the pool (docs/building.md §2, The pool): the Mac mini's leads (the declared lead,
-docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, figures measured on a 48 GB member, the M4, unless said.
+docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, figures measured on a 14-core, 48 GB member, unless said.
 - It runs under the launcher as a LaunchAgent with `ProcessType Interactive` (else launchd throttles
   it).
 - **Several jobs at once** (docs/building.md §2, Jobs at once). Each job is a child process group at utility
@@ -45,7 +45,7 @@ docs/pool.md §6.1), every other takes work from the lead's coordinator. Below, 
     the NAS unlisted and into its hand-off as its store's (`<host-path>/<shard>`), and the lead
     names them in that store's index. Each z6 tile starts only while the NAS has more room past
     the owner's reserve (`scenic nas-room`) than the most one z6 tile has put there (6/56/23:
-    1.97 GB of 170,612 tiles, 148,038 of them 404s, in 83 min on the M4); a pause stops it before the next tile it would ask (the fetches under way finish, task #885), what's fetched handed off. It says how far it is
+    1.97 GB of 170,612 tiles, 148,038 of them 404s, in 83 min on a 14-core, 48 GB Mac); a pause stops it before the next tile it would ask (the fetches under way finish, task #885), what's fetched handed off. It says how far it is
     (`progress: <asked>/<to fetch> elevation tiles`, of all its layers' tiles the store lacks,
     each chunk of `pyramids::CHUNK`, 4,096 tiles: the page's of-the-job and time left, task #830),
     and notes the tiles it asked of GSI (`fetched`), which weigh its time (docs/pool.md). It's filled again when

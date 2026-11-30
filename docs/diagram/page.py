@@ -35,7 +35,7 @@ def read(path):
     p = ROOT / path
     if not p.is_file():
         fail(f"{path} isn't there any more: the diagram cites it")
-    return p.read_text()
+    return p.read_text(encoding="utf-8")
 
 
 class Src:
@@ -58,12 +58,6 @@ class Src:
         """`path` still says `pattern` (a fact the box states in words); the box cites `path`."""
         self.of(path, f"({pattern})")
 
-
-def secs(expr):
-    """A Rust integer expression of seconds (`600`, `14 * 86400`) as a value."""
-    if not re.fullmatch(r"[\d_ *+]+", expr):
-        fail(f"not a plain sum of products of seconds: {expr!r}")
-    return eval(expr.replace("_", ""), {"__builtins__": {}})
 
 
 def dur(s):
@@ -88,7 +82,7 @@ def esc_code(s):
 
 def steps_json(path):
     if path:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     out = subprocess.run(["cargo", "run", "-q", "-p", "pipeline", "--bin", "scenic", "--", "steps", "--json"],
                          cwd=ROOT, capture_output=True, text=True)
     if out.returncode:
@@ -199,7 +193,7 @@ def where_the_data_lives(t):
     if sorted(folders) != sorted(said):
         fail(f"docs/storage.md's tree has the folders {sorted(folders)}, the diagram says {sorted(said)}: "
              "say each in `said`")
-    code = "\n".join(p.read_text() for p in sorted(ROOT.glob("crates/*/src/**/*.rs")))
+    code = "\n".join(p.read_text(encoding="utf-8") for p in sorted(ROOT.glob("crates/*/src/**/*.rs")))
     for f in folders:
         if f'"{f}/' not in code:
             fail(f"no crate's code names a path under {f}/ any more, which docs/storage.md's tree lists")
@@ -218,7 +212,9 @@ def where_the_data_lives(t):
     s_lead.has("crates/agentcore/src/coord/mod.rs", r'let dir = s\.dir\.join\("store"\)')
     maplog = s_lead.of("crates/agentcore/src/agent/publish.rs", r'pub const MAPLOG: &str = "([^"]+)"')
     gcq = s_lead.of("crates/store/src/map/gc.rs", r'pub const FILE: &str = "([^"]+)"')
-    hist = s_lead.of("crates/agentcore/src/agent/room.rs", r'const HISTORY_FILE: &str = "([^"]+)"')
+    # The history's writer: the lead's coordinator loads and appends it in its folder.
+    hist = s_lead.of("crates/agentcore/src/coord/mod.rs",
+                     r'history::History::load\(.*lead\.then\(\|\| dir\.join\("([^"]+)"\)\)')
     rel = s_lead.of("crates/jobrt/src/appupdate.rs", r'pub const RELEASES: &str = "([^"]+)"')
     lead = box("The lead's own disk",
                rows([
@@ -227,7 +223,7 @@ def where_the_data_lives(t):
                    ("`agent/coord/store/`",
                     "the pool's state, a snapshot and a log: leases, the members' beats, hand-offs taken, holds, settings"),
                    (f"`agent/{maplog}/`", f"the map (every file the map server reads) and the log of its updates; GC's queue, <code>{E(gcq)}</code>"),
-                   (f"`agent/{hist}`", "the week's history"),
+                   (f"`agent/coord/{hist}`", "the week's history"),
                    (f"`{rel}/`", "the live app release and the one before"),
                ]), s_lead)
 
@@ -325,11 +321,9 @@ def who_builds_it(t):
 
     s_now = Src()
     decl = s_now.of("crates/buildstore/src/records/lead.rs", r'pub const LEAD: &str = "([^"]+)"')
-    now = box("Today's pool",
-              f"<p>The Mac mini is the declared lead, always on, and also runs the NAS-heavy work; the M1 is "
-              f"the one other member. Which Mac leads is data, not code: the declaration on the NAS "
-              f"(<code>{E(decl)}</code>), never elected; with the lead gone, members finish what they hold "
-              f"and wait.</p>", s_now)
+    now = box("Which Mac leads",
+              f"<p>Data, not code: the declaration on the NAS (<code>{E(decl)}</code>), never elected; "
+              f"with the lead gone, members finish what they hold and wait.</p>", s_now)
 
     return (f'<div class="who"><div class="lead"><h4>The lead</h4>{agent}{flow([("fwd", "the plan"), ("back", "hand-offs")])}'
             f'{coord}</div>{flow([("fwd", "jobs, leases"), ("back", "beats, hand-offs"), ("back", "the page&rsquo;s asks")])}'
@@ -433,12 +427,16 @@ def curated_inputs():
             path = f"crates/inputs/src/inputs/{m}/mod.rs"
         unit = s.of(path, r'pub const UNIT: &str = "([^"]+)"')
         doc = " ".join(l[3:].strip() for l in read(path).split("\n") if l.startswith("//!"))
-        head = re.match(r"(.*?)\s*\(docs/inputs\.md (§[\d.]+)[^)]*\)(?::\s*([^.,:`]+))?", doc)
+        # "The X (docs/inputs.md §n): a declare input…", or "The X' inputs folder, `inputs/x/` (…)".
+        head = re.match(r"([A-Z][^(`]+?)(?:' inputs folder)?(?:, `inputs/[^`]*`)?\s*\(docs/inputs\.md (§[\d.]+)[^)]*\)"
+                        r"(?::\s*(a [\w–-]+(?: [\w–-]+)? inputs?(?: folder)?|source declarations)(?=[,.:\s]))?", doc)
         if not head:
-            fail(f"{path}'s first words no longer name its docs/inputs.md section")
-        name = re.sub(r",\s*`inputs/[^`]*`$", "", head.group(1))
-        kind = (head.group(3) or "").strip()
-        kind = kind if len(kind) <= 40 and not kind.startswith("where") else ""
+            fail(f"{path}'s first words no longer read '<Name> (docs/inputs.md §n)'")
+        name, kind = head.group(1).strip(), head.group(3) or ""
+        for label in (name, kind):
+            if label and (re.search(r"[(\[{,;:–-]$|\b(a|an|the|of|per|one|and|or|to|by|in|its)$", label)
+                          or label.count("(") != label.count(")")):
+                fail(f"{path}: the label {label!r} ends mid-phrase; tighten curated_inputs' pattern")
         items.append((f"`inputs/{unit}/`", f"{esc_code(name)}{f' <span class=dim>· {E(kind)}</span>' if kind else ''} "
                                          f"<span class='dim'>docs/inputs.md {E(head.group(2))}</span>"))
     s.has("crates/inputs/src/inputs/mod.rs", r"The build reads only the accepted")
@@ -551,7 +549,7 @@ def page(t):
     legend_box = box("Reading the stages",
                      rows([(f"`{k}`", esc_code(v)) for k, v in kinds_doc.items()]
                           + [("`the lead`", E(places_doc["lead"])), ("`any Mac`", E(places_doc["any"]))])
-                     + f"<p>An arc goes from a stage to each later stage that reads one of its steps (the "
+                     + f"<p>An arc goes from a stage to each other stage that reads one of its steps (the "
                        f"steps' <code>reads</code>; {n_edges} pairs), thicker for more reads; dashed where a "
                        f"stage reads a later one.</p>", legend, "legend")
 
@@ -599,7 +597,7 @@ def main():
     ap.add_argument("--steps", help="the steps table as `scenic steps --json` prints it")
     ap.add_argument("--out", default=str(Path(__file__).with_name("pipeline.html")))
     a = ap.parse_args()
-    Path(a.out).write_text(page(steps_json(a.steps)))
+    Path(a.out).write_text(page(steps_json(a.steps)), encoding="utf-8")
     print(f"wrote {a.out}")
 
 
