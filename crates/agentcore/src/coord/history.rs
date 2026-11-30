@@ -885,8 +885,8 @@ impl History {
 /// `keep` takes, each with its number; a line that doesn't read (cut short by a crash) passed over.
 fn lines_of(dir: &Path, from: u64, to: u64, keep: impl Fn(&SeqT) -> bool) -> Vec<(u64, Vec<u8>)> {
     let mut out = Vec::new();
-    for day in poolstore::days_between(from, to) {
-        let Ok(f) = std::fs::File::open(poolstore::day_path(dir, &day, poolstore::JSONL)) else { continue };
+    for (_, p) in poolstore::days_in(dir, poolstore::JSONL, from, to) {
+        let Ok(f) = std::fs::File::open(p) else { continue };
         for l in std::io::BufReader::new(f).split(b'\n').map_while(Result::ok) {
             if let Ok(h) = serde_json::from_slice::<SeqT>(&l) {
                 if keep(&h) {
@@ -917,8 +917,18 @@ pub fn since_in_file(dir: &Path, seq: u64, max: usize) -> Vec<Event> {
 /// none.
 pub fn data_in_file(dir: &Path, seq: u64) -> Option<serde_json::Value> {
     let now = now_s();
-    let (_, l) = lines_of(dir, now.saturating_sub(KEEP_S), now + 86_400, |h| h.seq == seq).into_iter().next()?;
-    serde_json::from_slice::<Event>(&l).ok()?.data
+    // (The week's days alone, the newest first, up to the first line of that number: a page asks of
+    // a recent lease.)
+    for (_, p) in poolstore::days_in(dir, poolstore::JSONL, now.saturating_sub(KEEP_S), now + 86_400).into_iter().rev()
+    {
+        let Ok(f) = std::fs::File::open(p) else { continue };
+        for l in std::io::BufReader::new(f).split(b'\n').map_while(Result::ok) {
+            if serde_json::from_slice::<SeqT>(&l).is_ok_and(|h| h.seq == seq) {
+                return serde_json::from_slice::<Event>(&l).ok()?.data;
+            }
+        }
+    }
+    None
 }
 
 /// Every event of the days' files in `dir` (the lead's, `poolstore::HISTORY`) from `from` until

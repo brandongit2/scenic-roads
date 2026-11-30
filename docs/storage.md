@@ -299,7 +299,7 @@ it stopped. So there is no run to finish: the queue's length is what's left.
   archives no manifest names, are kept by their own indexes (macs.md, Downloads), never by GC.
 
 **The pool's store** (agentcore::agent::poolstore, task #1600). Everything the pool persists is on
-the lead's disk alone (the Mac mini), in one form each: a file a UTC day, written as it comes and
+the lead's disk alone, in one form each: a file a UTC day, written as it comes and
 kept for good. No older day is packed, pruned or kept elsewhere, and nothing of it is on the NAS.
 
 | What | Where (in the lead's agent folder) | Format |
@@ -316,7 +316,7 @@ kept for good. No older day is packed, pruned or kept elsewhere, and nothing of 
 - A member's live days are on its own disk until it pushes its samples to the lead (task #1601,
   planned); the lead's own and those the NAS held are in the lead's `live/`.
 - Growth, from the NAS's copies (21 Nov): the history ~1.5 MB a day, the forecasts 0.15–19 MB, their
-  inputs ~23–30 MB, a Mac's live day ~0.3 MB: under 20 GB a year at the most, against the mini's
+  inputs ~23–30 MB, a Mac's live day ~0.3 MB: under 20 GB a year at the most, against the lead's
   ~120 GB free. No bound is set: retention is for good, the owner's call (21 Nov).
 - A Mac that led and leads no more keeps the days it wrote on its own disk (never swept as a lead's
   leftovers: docs/agent-parts.md §9.5).
@@ -327,7 +327,11 @@ kept for good. No older day is packed, pruned or kept elsewhere, and nothing of 
   there not twice), reads the store back and finds every line of it there (its size, SHA-256 and
   count kept in `coord/nas-import.json`: docs/formats.md, The NAS's copies' import); only once every file is verified, it removes each by its
   name, then their folders. A run cut short is taken again whole at the next (an hour on, or the
-  next start); one failure keeps every NAS copy. The lead's history file of before its days
+  next start); one failure keeps every NAS copy. It runs only while the agent leads its pool,
+  only once the project's `state/` lists (a folder below it missing is then gone), and stops
+  before a source while macOS's memory pressure is at warning or worse (the rest held to the next
+  run). A term's folder without its file is verified with nothing in it; a frame that doesn't
+  decode is counted (`skipped`), its source's other frames brought. The lead's history file of before its days
   (`coord/history.jsonl`) is folded into them as the coordinator starts. Measured 30 Nov on the M1
   on a copy of the NAS's (539 sources, 933 MB read: 50 history tars, 2 forecasts' month tars and 8
   days, 9 inputs' days, 352 terms' inputs, 118 live days): 80 s, a peak footprint of 1.2 GB, a

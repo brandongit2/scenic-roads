@@ -9,7 +9,7 @@
 //!   Mac's own on its own disk (pushed to the lead by task #1601, planned), and on the lead the
 //!   days of every Mac the NAS held (crate::agent::nasimport).
 //!
-//! A reader of a span reads its days' files alone (`days_between`), whatever their age: there is
+//! A reader of a span reads its days' files alone (`days_in`), whatever their age: there is
 //! no other form of older data to look in. What the store grows by (measured 21 Nov on the NAS's
 //! copies): the history ~1.5 MB a day, the forecasts 0.15–19 MB, their inputs ~23–30 MB, the live
 //! days ~0.3 MB a Mac; under 20 GB a year at the most.
@@ -59,32 +59,66 @@ pub fn days(dir: &Path, ext: &str) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// The UTC days from `from`'s to `to`'s (unix s), both in.
-pub fn days_between(from: u64, to: u64) -> Vec<String> {
-    (from / 86_400..=to / 86_400).filter_map(|d| crate::pool::journal::day(d * 86_400)).collect()
+/// The days' files in `dir` whose names end `ext` (as `days`) from `from`'s day to `to`'s (unix s),
+/// both in (a time past any day's: no end): the folder listed once, whatever the span's length.
+pub fn days_in(dir: &Path, ext: &str, from: u64, to: u64) -> Vec<(String, PathBuf)> {
+    let Some(a) = crate::pool::journal::day(from) else { return Vec::new() };
+    let b = crate::pool::journal::day(to);
+    days(dir, ext).into_iter().filter(|(d, _)| *d >= a && b.as_ref().is_none_or(|b| d <= b)).collect()
 }
 
 /// `b` appended to the file at `p` (made, its folder too) in one write: two writers' appends (the
-/// lead's own and the import's, crate::agent::nasimport) never interleave on a local disk.
-/// `synced`: on the disk before it returns.
+/// lead's own and the import's, crate::agent::nasimport) never interleave on a local disk. A line
+/// file (`b` ending a line) whose last line a crash cut short gets a line's end first, so the cut
+/// line stays apart from the new ones (two writers both seeing it: an empty line, which readers
+/// pass over). `synced`: on the disk before it returns, a file new to its folder with the
+/// folder's entry too.
 pub fn append(p: &Path, b: &[u8], synced: bool) -> io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
-    f.write_all(b)?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).read(true).open(p)?;
+    let len = f.metadata()?.len();
+    let torn = b.ends_with(b"\n") && len > 0 && {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut last = [0u8];
+        f.seek(SeekFrom::Start(len - 1))?;
+        f.read_exact(&mut last)?;
+        last[0] != b'\n'
+    };
+    if torn {
+        let mut v = Vec::with_capacity(b.len() + 1);
+        v.push(b'\n');
+        v.extend_from_slice(b);
+        f.write_all(&v)?;
+    } else {
+        f.write_all(b)?;
+    }
     if synced {
         f.sync_all()?;
+        if len == 0 {
+            if let Some(d) = p.parent() {
+                std::fs::File::open(d)?.sync_all()?;
+            }
+        }
     }
     Ok(())
+}
+
+/// A temporary name beside `p`, this process's own and never another call's: `<name>.<pid>.<n>.tmp`.
+pub fn tmp_path(p: &Path) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    p.with_file_name(format!("{name}.{}.{n}.tmp", std::process::id()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The days listed are those named as days with the ending asked, in order; a span's days run
-    /// from its start's to its end's.
+    /// The days listed are those named as days with the ending asked, in order; a span's are those
+    /// from its start's day to its end's.
     #[test]
     fn days_are_listed_in_order_and_a_span_covers_its_ends() {
         let d = tempfile::tempdir().unwrap();
@@ -95,8 +129,30 @@ mod tests {
         assert_eq!(got, ["2026-10-30", "2026-11-02"]);
         assert!(days(&d.path().join("none"), JSONL).is_empty());
         let day = 86_400;
-        let t = 1_796_000_000 / day * day;
-        assert_eq!(days_between(t + 5, t + day + 5).len(), 2);
-        assert_eq!(days_between(t, t + day - 1).len(), 1);
+        // (A span listed from the folder: the whole of time costs a listing, not a day's look each.)
+        let all: Vec<String> = days_in(d.path(), JSONL, 0, u64::MAX).into_iter().map(|(d, _)| d).collect();
+        assert_eq!(all, ["2026-10-30", "2026-11-02"]);
+        // (2026-11-02 00:00 UTC.)
+        let t = 1_793_577_600;
+        assert_eq!(days_in(d.path(), JSONL, t, t + 10).len(), 1);
+        assert_eq!(days_in(d.path(), JSONL, t - day, t - 1).len(), 0);
+    }
+
+    /// A line cut short at the file's end stays a line of its own when lines are appended after
+    /// it; frames' bytes are appended as they are; temporary names never repeat.
+    #[test]
+    fn a_torn_last_line_is_ended_before_an_append() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h").join("2026-11-02.jsonl");
+        append(&p, b"{\"a\":1}\n{\"b\"", true).unwrap();
+        append(&p, b"{\"c\":3}\n", true).unwrap();
+        append(&p, b"{\"d\":4}\n", false).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"{\"a\":1}\n{\"b\"\n{\"c\":3}\n{\"d\":4}\n");
+        let z = d.path().join("f.jsonl.zst");
+        append(&z, b"\x28\xb5", false).unwrap();
+        append(&z, b"\x2f\xfd", false).unwrap();
+        assert_eq!(std::fs::read(&z).unwrap(), b"\x28\xb5\x2f\xfd");
+        assert_ne!(tmp_path(&p), tmp_path(&p));
+        assert!(store::whole::is_tmp(&tmp_path(&p)));
     }
 }

@@ -452,18 +452,18 @@ pub(crate) fn decode(frame: &[u8]) -> io::Result<Vec<u8>> {
 /// doesn't read (cut short by a stopped write, or two Macs' appends crossed over SMB) is skipped,
 /// said, and reading resumes at the next frame's magic number after its start.
 pub(crate) fn frames_of(b: &[u8], what: &str, each: impl FnMut(&[u8], Vec<u8>)) {
-    frames_with(b, what, decode, each)
+    frames_with(b, what, decode, each);
 }
 
 /// `frames_of` with each frame read by `read` (its bytes as written) rather than decoded whole: a
-/// frame `read` fails on is skipped as one that doesn't decode.
+/// frame `read` fails on is skipped as one that doesn't decode. The damaged frames skipped.
 pub(crate) fn frames_with<T>(
     b: &[u8],
     what: &str,
     mut read: impl FnMut(&[u8]) -> io::Result<T>,
     mut each: impl FnMut(&[u8], T),
-) {
-    let mut at = 0;
+) -> u64 {
+    let (mut at, mut skipped) = (0, 0);
     while at < b.len() {
         let rest = &b[at..];
         let frame =
@@ -474,6 +474,7 @@ pub(crate) fn frames_with<T>(
                 at += n.max(1);
             }
             None => {
+                skipped += 1;
                 let next = b[at + 1..].windows(4).position(|w| w == MAGIC).map(|k| at + 1 + k);
                 eprintln!(
                     "{what}: a damaged frame at byte {at} skipped{}",
@@ -486,6 +487,7 @@ pub(crate) fn frames_with<T>(
             }
         }
     }
+    skipped
 }
 
 /// The forecasts in the folder `dir` made from `from` until `to` (unix s), by time made, whatever
@@ -493,8 +495,8 @@ pub(crate) fn frames_with<T>(
 /// crate::agent::nasimport) is read once.
 pub fn read(dir: &Path, from: u64, to: u64) -> Vec<Entry> {
     let mut out = Vec::new();
-    for d in poolstore::days_between(from, to) {
-        if let Ok(b) = std::fs::read(day_path(dir, &d)) {
+    for (d, p) in poolstore::days_in(dir, poolstore::JSONL_ZST, from, to) {
+        if let Ok(b) = std::fs::read(p) {
             out.extend(entries_of(&b, &d));
         }
     }

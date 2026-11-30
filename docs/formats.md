@@ -1383,7 +1383,7 @@ with samples (u32 count; each slot u64, n u32, lo f32, hi f32, sum f64; a slot i
 over the ring's step), little-endian. A day holds one ring alone, the finest that held all of it
 when it was written (a point a minute, or every 5 minutes). Written once, never over a day there.
 Days the NAS held (`state/live-archive/<host>/`) were moved into the lead's `live/` once; a day
-byte-identical under several hosts (the mini's own, under `Mac-mini-de-Brandon-2` and `-3` too)
+byte-identical under several hosts (one Mac named twice as its name changed)
 is kept under the host with the most days alone.
 
 ## The NAS's copies' import (`<agent>/coord/nas-import.json`; agentcore::agent::nasimport)
@@ -1392,13 +1392,15 @@ The lead's record of moving the NAS's copies into its store (docs/storage.md, Th
 written whole after each run:
 
 ```
-{done, at, dry_run, verified: {<path>: {bytes, sha256, items, same_as?}}, failed?: {<path>: why},
+{done, at, dry_run, verified: {<path>: {bytes, sha256, items, same_as?, skipped?}}, failed?: {<path>: why},
  removed?: [<path>, …], kept?: {<path>: why}}
 ```
 
 - `verified`: each NAS file (its path under the project folder) read whole and found in the store:
   its size, SHA-256 (hex) and items (distinct lines; a live day, 1); `same_as` the path of a live
-  day of another host with the same bytes. `failed`: those not verified; one keeps every NAS copy.
+  day of another host with the same bytes; `skipped` its frames that didn't decode (absent: none);
+  a term's folder without its file, all 0 and an empty SHA-256. `failed`: those not verified, or
+  held (`held: <why>`, the memory brake); one keeps every NAS copy.
 - `removed`: the NAS's files and then folders removed, in order (none with `dry_run`); `kept`:
   removals that failed, taken again by the next run. `done`: nothing left to remove; no run
   follows.

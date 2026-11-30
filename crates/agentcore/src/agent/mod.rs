@@ -2204,11 +2204,8 @@ impl Agent {
         if role == Role::Member && lock.is_some() && !o.dry_run {
             drop_lead_files(&o.home);
         }
-        // (The NAS's copies of the pool's data brought into the lead's store, once: nasimport.)
-        if role == Role::Lead && lock.is_some() && !o.dry_run {
-            let view = nas.view.clone();
-            nasimport::spawn(move || view.get().root.clone().map(|r| r.long_retry()), o.home.clone());
-        }
+        let import = role == Role::Lead && lock.is_some() && !o.dry_run;
+        let view = nas.view.clone();
         let spans = spans::Shipper::new(&o.home);
         let mut a = Agent {
             spans,
@@ -2340,6 +2337,21 @@ impl Agent {
         }
         if let Some(b) = &a.beats {
             b.set_spans(a.spans.clone());
+        }
+        // (The NAS's copies of the pool's data brought into the lead's store, once: nasimport; each
+        // run only while this process leads its pool, as its run's gates say; its run held weakly,
+        // so the thread keeps nothing of the agent alive and ends with it.)
+        if import {
+            let pool = a.pool.as_ref().map(std::sync::Arc::downgrade);
+            nasimport::spawn(
+                move || view.get().root.clone().map(|r| r.long_retry()),
+                move || {
+                    let p = pool.as_ref()?.upgrade()?;
+                    let leads = membership::lock(&p).gates.leads.is_some();
+                    Some(leads)
+                },
+                a.o.home.clone(),
+            );
         }
         // (The jobs the agent before this one left running, taken over before anything is
         // planned or offered.)

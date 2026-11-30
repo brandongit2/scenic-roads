@@ -14,7 +14,7 @@
 //! - `state/build/term/<E>/forecast-input.json` (each term's last input, to 31 Oct 2026): a frame
 //!   of its own each (crate::agent::fcinputs::frame), into the inputs' day of its time;
 //! - `state/live-archive/<host>/<day>.bin.zst`: each Mac's day as it is, into `live/<host>/`; the
-//!   same bytes under two hosts' names for a day (the mini's name changing in its first days) are
+//!   same bytes under two hosts' names for a day (a Mac's name changing in its first days) are
 //!   one Mac's day named twice, kept under the host with the most days (`same_as`).
 //!
 //! How (each source read once a run, whole, in one read under nasread's big deadline: a slow NAS
@@ -61,7 +61,9 @@ pub const LIVE: &str = "state/live-archive";
 const AGAIN: Duration = Duration::from_secs(3600);
 
 /// A source as verified: its size, its SHA-256 (hex), its items (distinct lines; a live day: 1),
-/// and, for a live day the same as another host's, that host's path (`same_as`).
+/// for a live day the same as another host's, that host's path (`same_as`), and its frames that
+/// didn't decode (`skipped`: damaged where it was, nothing of them to bring; said in the log). A
+/// term's folder without its file: verified with nothing in it (0 bytes, no SHA-256).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub bytes: u64,
@@ -69,6 +71,12 @@ pub struct Source {
     pub items: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What a run did (`RECORD`).
@@ -117,11 +125,13 @@ fn kind_name(rel: &str) -> &'static str {
         .unwrap_or("other")
 }
 
-/// What a run acts through: a NAS removal (a file, or a folder: true), and a look between each
-/// source's write and its check (a test's, to spoil a write).
+/// What a run acts through: a NAS removal (a file, or a folder: true), a look between each
+/// source's write and its check (a test's, to spoil a write), and the memory brake looked at
+/// before each source (why it's on; None: off).
 pub struct Ways<'a> {
     pub remove: &'a dyn Fn(&NasPath, bool) -> io::Result<()>,
     pub after_write: &'a dyn Fn(&Path),
+    pub brake: &'a dyn Fn() -> Option<String>,
 }
 
 /// A NAS removal under nasread's deadline.
@@ -132,9 +142,17 @@ pub fn nas_remove(p: &NasPath, dir: bool) -> io::Result<()> {
 
 fn no_look(_: &Path) {}
 
+/// The memory brake as a run looks at it: macOS's memory pressure at warning or critical (the
+/// brake's first test, crate::agent::memguard's `Reading::brake`, read on the run's own thread).
+pub fn pressure_brake() -> Option<String> {
+    jobrt::sys::memory_pressure()
+        .filter(|&p| p >= 2)
+        .map(|p| format!("macOS's memory pressure is {}", if p >= 4 { "critical" } else { "at warning" }))
+}
+
 /// The ways of a real run.
 pub fn ways() -> Ways<'static> {
-    Ways { remove: &nas_remove, after_write: &no_look }
+    Ways { remove: &nas_remove, after_write: &no_look, brake: &pressure_brake }
 }
 
 /// What a source is.
@@ -182,6 +200,11 @@ fn list(root: &NasRoot) -> io::Result<Listed> {
             Err(e) => Err(e),
         }
     };
+    // (The project's `state/` listed first: a folder below it missing is gone only when `state/`
+    // is there to say so; a root that isn't the project's, or a mount gone, is an error.)
+    if names("state")?.is_none() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no state/ in the project's folder"));
+    }
     let mut l = Listed { sources: Vec::new(), folders: Vec::new() };
     let mut tops = Vec::new();
     if let Some(v) = names(HISTORY_TARS)? {
@@ -303,11 +326,11 @@ fn merge_lines(p: &Path, lines: &[&[u8]], ways: &Ways) -> Result<u64> {
 
 /// The frames of `src` (a framed day file's bytes) merged into the day file at `p`: each frame with
 /// a line not there appended as it is, in one synced write; read back, every line found. The
-/// distinct lines.
-fn merge_frames(p: &Path, src: &[u8], what: &str, ways: &Ways) -> Result<u64> {
+/// distinct lines, and the source's frames that didn't decode.
+fn merge_frames(p: &Path, src: &[u8], what: &str, ways: &Ways) -> Result<(u64, u64)> {
     let mut have = frame_keys(p)?;
     let (mut want, mut add) = (HashSet::new(), Vec::new());
-    fcarchive::frames_with(src, what, frame_line_keys, |frame, ks| {
+    let skipped = fcarchive::frames_with(src, what, frame_line_keys, |frame, ks| {
         want.extend(ks.iter().copied());
         if ks.iter().any(|k| !have.contains(k)) {
             add.extend_from_slice(frame);
@@ -321,7 +344,7 @@ fn merge_frames(p: &Path, src: &[u8], what: &str, ways: &Ways) -> Result<u64> {
     let back = frame_keys(p)?;
     let found = want.iter().filter(|k| back.contains(k)).count();
     ensure!(found == want.len(), "{}: {found} of {} lines found after the write", p.display(), want.len());
-    Ok(want.len() as u64)
+    Ok((want.len() as u64, skipped))
 }
 
 /// A file's bytes written at `p` whole (a temporary name synced, renamed over), unless it holds
@@ -331,7 +354,7 @@ fn place_whole(p: &Path, b: &[u8], sha: &str, ways: &Ways) -> Result<()> {
     if there.as_deref() != Some(sha) {
         let dir = p.parent().context("a day's folder")?;
         std::fs::create_dir_all(dir)?;
-        let tmp = p.with_extension("zst.tmp");
+        let tmp = poolstore::tmp_path(p);
         {
             use std::io::Write;
             let mut f = std::fs::File::create(&tmp)?;
@@ -359,25 +382,29 @@ fn same_in_store(home: &Path, host: &str, day: &str, sha: &str) -> Option<String
     })
 }
 
-/// Source `s`'s bytes `b` brought into the store of the agent's folder `home`, verified: its items.
-fn import(home: &Path, s: &Src, b: &[u8], ways: &Ways) -> Result<u64> {
+/// Source `s`'s bytes `b` brought into the store of the agent's folder `home`, verified: its items,
+/// and its frames that didn't decode.
+fn import(home: &Path, s: &Src, b: &[u8], ways: &Ways) -> Result<(u64, u64)> {
     let coord = poolstore::coord_dir(home);
     match &s.kind {
         Kind::HistoryTar(day) => {
             let members = codecs::tar::list_tar(b)?;
             let lines: Vec<&[u8]> =
                 members.iter().flat_map(|(_, m)| m.split(|c| *c == b'\n').filter(|l| !l.is_empty())).collect();
-            merge_lines(&poolstore::day_path(&coord.join(poolstore::HISTORY), day, poolstore::JSONL), &lines, ways)
+            let p = poolstore::day_path(&coord.join(poolstore::HISTORY), day, poolstore::JSONL);
+            Ok((merge_lines(&p, &lines, ways)?, 0))
         }
         Kind::ForecastTar => {
-            let mut n = 0;
+            let (mut n, mut skipped) = (0, 0);
             for (name, m) in codecs::tar::list_tar(b)? {
                 let Some(day) = name.strip_suffix(poolstore::JSONL_ZST).filter(|d| journal::is_day(d)) else {
                     bail!("{name}: not a day's forecasts");
                 };
-                n += merge_frames(&fcarchive::day_path(&coord.join(poolstore::FORECASTS), day), &m, &name, ways)?;
+                let (a, k) =
+                    merge_frames(&fcarchive::day_path(&coord.join(poolstore::FORECASTS), day), &m, &name, ways)?;
+                (n, skipped) = (n + a, skipped + k);
             }
-            Ok(n)
+            Ok((n, skipped))
         }
         Kind::Forecasts(day) => {
             merge_frames(&fcarchive::day_path(&coord.join(poolstore::FORECASTS), day), b, &s.rel, ways)
@@ -392,7 +419,7 @@ fn import(home: &Path, s: &Src, b: &[u8], ways: &Ways) -> Result<u64> {
         Kind::Live(host, day) => {
             let p = poolstore::day_path(&home.join(poolstore::LIVE).join(host), day, poolstore::BIN_ZST);
             place_whole(&p, b, &jobrt::appupdate::sha256(b), ways)?;
-            Ok(1)
+            Ok((1, 0))
         }
     }
 }
@@ -417,34 +444,56 @@ pub fn run(root: &NasRoot, home: &Path, dry_run: bool, now: u64, ways: &Ways) ->
     });
     let mut live_seen: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut later: Vec<(String, Source)> = Vec::new();
+    let mut held: Option<String> = None;
     for s in &listed.sources {
+        // (The memory brake on: this source and the rest not taken this run, which keeps every
+        // NAS copy; the next run, an hour on, takes them.)
+        if held.is_none() {
+            held = (ways.brake)();
+        }
+        if let Some(why) = &held {
+            rec.failed.insert(s.rel.clone(), format!("held: {why}"));
+            continue;
+        }
         let p = root.join(&s.rel);
         let q = p.clone();
         let b = match nasread::with_big(&p, move || q.read()) {
             Ok(b) => b,
+            // (A term's folder without its file, named rather than listed: nothing to bring.)
+            Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(s.kind, Kind::Term(_)) => {
+                rec.verified.insert(s.rel.clone(), Source::default());
+                continue;
+            }
             Err(e) => {
                 rec.failed.insert(s.rel.clone(), format!("not read: {e}"));
                 continue;
             }
         };
         let sha = jobrt::appupdate::sha256(&b);
+        let bytes = b.len() as u64;
         if let Kind::Live(host, day) = &s.kind {
             if let Some(o) = live_seen.get(&(day.clone(), sha.clone())) {
-                let src = Source { bytes: b.len() as u64, sha256: sha, items: 1, same_as: Some(o.clone()) };
+                let src = Source { bytes, sha256: sha, items: 1, same_as: Some(o.clone()), skipped: 0 };
                 later.push((s.rel.clone(), src));
                 continue;
             }
             // (Already in the store under another host, by a run before this one: the same.)
             if let Some(o) = same_in_store(home, host, day, &sha) {
-                let src = Source { bytes: b.len() as u64, sha256: sha, items: 1, same_as: Some(o) };
+                let src = Source { bytes, sha256: sha, items: 1, same_as: Some(o), skipped: 0 };
                 rec.verified.insert(s.rel.clone(), src);
                 continue;
             }
             live_seen.insert((day.clone(), sha.clone()), s.rel.clone());
         }
         match import(home, s, &b, ways) {
-            Ok(items) => {
-                rec.verified.insert(s.rel.clone(), Source { bytes: b.len() as u64, sha256: sha, items, same_as: None });
+            Ok((items, skipped)) => {
+                if skipped > 0 {
+                    eprintln!(
+                        "agent: the NAS's pool data: {}: {skipped} damaged frames, nothing of them brought",
+                        s.rel
+                    );
+                }
+                rec.verified.insert(s.rel.clone(), Source { bytes, sha256: sha, items, same_as: None, skipped });
             }
             Err(e) => {
                 rec.failed.insert(s.rel.clone(), format!("{e:#}"));
@@ -497,16 +546,27 @@ fn remove(root: &NasRoot, listed: &Listed, rec: &mut Record, ways: &Ways) {
 }
 
 /// The lead's import, on a thread of its own from its agent's start: a run once the NAS is seen
-/// (`root`: None while it isn't), again `AGAIN` after one that didn't finish, until one finds
+/// (`root`: None while it isn't) and while this process leads its pool (`leads`; None: its agent
+/// gone, and the thread with it), again `AGAIN` after one that didn't finish, until one finds
 /// nothing left; none at all once the record says done. What each run did said in the log.
-pub fn spawn(root: impl Fn() -> Option<NasRoot> + Send + 'static, home: PathBuf) {
+pub fn spawn(
+    root: impl Fn() -> Option<NasRoot> + Send + 'static,
+    leads: impl Fn() -> Option<bool> + Send + 'static,
+    home: PathBuf,
+) {
     if Record::read(&poolstore::coord_dir(&home)).done {
         return;
     }
     let spawned = std::thread::Builder::new().name("nas-import".into()).spawn(move || loop {
-        let Some(r) = root() else {
-            std::thread::sleep(Duration::from_secs(60));
-            continue;
+        // (Only while this process leads: a lead that lost its pool brings nothing into a store no
+        // longer the pool's, and takes nothing off the NAS. Its agent gone: the thread ends.)
+        let Some(lead) = leads() else { return };
+        let r = match root() {
+            Some(r) if lead => r,
+            _ => {
+                std::thread::sleep(Duration::from_secs(60));
+                continue;
+            }
         };
         let t = std::time::Instant::now();
         match run(&r, &home, false, super::jobs::now_s(), &ways()) {
@@ -670,8 +730,12 @@ mod tests {
         }
     }
 
+    fn no_brake() -> Option<String> {
+        None
+    }
+
     fn quiet() -> Ways<'static> {
-        Ways { remove: &local_remove, after_write: &no_look }
+        Ways { remove: &local_remove, after_write: &no_look, brake: &no_brake }
     }
 
     /// The store's contents, for comparing runs: each file's bytes by its path under `home`.
@@ -765,7 +829,8 @@ mod tests {
             *left.borrow_mut() -= 1;
             (quiet().remove)(p, dir)
         };
-        let first = run(&root, h.path(), false, NOW, &Ways { remove: &cut, after_write: &|_| {} }).unwrap();
+        let first =
+            run(&root, h.path(), false, NOW, &Ways { remove: &cut, after_write: &|_| {}, brake: &no_brake }).unwrap();
         assert_eq!(first.removed.len(), 3);
         assert!(!first.done && !first.kept.is_empty());
         assert!(!Record::read(&poolstore::coord_dir(h.path())).done);
@@ -798,7 +863,14 @@ mod tests {
                     std::fs::write(p, b"").unwrap();
                 }
             };
-            let rec = run(&root, h.path(), false, NOW, &Ways { remove: &quiet().remove, after_write: &spoil }).unwrap();
+            let rec = run(
+                &root,
+                h.path(),
+                false,
+                NOW,
+                &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake },
+            )
+            .unwrap();
             assert!(!rec.failed.is_empty(), "{ends}: {rec:?}");
             assert!(rec.failed.keys().all(|k| from.iter().any(|f| k.starts_with(f))), "{ends}: {:?}", rec.failed);
             assert!(rec.removed.is_empty() && !rec.done, "{ends}");
@@ -821,6 +893,102 @@ mod tests {
         let rec = run(&root, h.path(), false, NOW, &quiet()).unwrap();
         assert_eq!(rec.failed.len(), 1, "{rec:?}");
         assert!(rec.removed.is_empty() && n.path().join(HISTORY_TARS).exists());
+    }
+
+    /// A term's folder without its file (named, never listed): verified with nothing in it, its
+    /// folder removed, the run done; never a source failing every run.
+    #[test]
+    fn a_term_folder_without_its_file_is_verified_empty() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        std::fs::create_dir_all(n.path().join(format!("{TERMS}/302"))).unwrap();
+        let rec = run(&root, h.path(), false, NOW, &quiet()).unwrap();
+        assert!(rec.failed.is_empty() && rec.done, "{rec:?}");
+        assert_eq!(rec.verified[&format!("{TERMS}/302/{TERM_FILE}")], Source::default());
+        assert!(!n.path().join(TERMS).exists());
+    }
+
+    /// A root with no `state/` (not the project's folder, or a mount gone): an error, nothing
+    /// taken as gone, the record never done; the project's `state/` with none of the folders left
+    /// is done.
+    #[test]
+    fn a_folder_is_gone_only_when_state_is_listed() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        assert!(run(&NasRoot::local_for_test(n.path()), h.path(), false, NOW, &quiet()).is_err());
+        assert!(!Record::read(&poolstore::coord_dir(h.path())).done);
+        std::fs::create_dir_all(n.path().join("state")).unwrap();
+        let rec = run(&NasRoot::local_for_test(n.path()), h.path(), false, NOW, &quiet()).unwrap();
+        assert!(rec.done && rec.verified.is_empty());
+    }
+
+    /// The memory brake on before a source: that source and the rest held, nothing removed; the
+    /// next run, the brake off, takes them all.
+    #[test]
+    fn the_memory_brake_holds_the_run() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let looks = RefCell::new(0);
+        let brake = || {
+            *looks.borrow_mut() += 1;
+            (*looks.borrow() > 2).then(|| "pressure".to_string())
+        };
+        let rec =
+            run(&root, h.path(), false, NOW, &Ways { remove: &quiet().remove, after_write: &no_look, brake: &brake })
+                .unwrap();
+        assert_eq!(rec.verified.len(), 2, "two sources before the brake");
+        assert!(!rec.failed.is_empty() && rec.failed.values().all(|w| w == "held: pressure"));
+        assert!(rec.removed.is_empty() && !rec.done);
+        assert!(run(&root, h.path(), false, NOW, &quiet()).unwrap().done);
+    }
+
+    /// A source's frame holding a line the store has and one it hasn't: brought (the line the store
+    /// lacks is never lost for its frame's other line being there).
+    #[test]
+    fn a_frame_mixing_kept_and_new_lines_is_brought() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let at = NOW - 3 * 86_400;
+        let store = poolstore::coord_dir(h.path()).join(poolstore::FORECASTS);
+        fcarchive::append(&store, &day(3), &[forecast(at)]).unwrap();
+        fcarchive::append(&n.path().join(FORECASTS), &day(3), &[forecast(at), forecast(at + 60)]).unwrap();
+        let rec = run(&root, h.path(), false, NOW, &quiet()).unwrap();
+        assert!(rec.failed.is_empty() && rec.done, "{rec:?}");
+        let got: Vec<u64> = fcarchive::read(&store, at, at + 61).iter().map(|e| e.at).collect();
+        assert_eq!(got, [at, at + 60]);
+    }
+
+    /// A source's frame that doesn't decode: counted (`skipped`), its other frames brought.
+    #[test]
+    fn a_damaged_frame_is_counted() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let at = NOW - 3 * 86_400;
+        let dir = n.path().join(FORECASTS);
+        fcarchive::append(&dir, &day(3), &[forecast(at)]).unwrap();
+        poolstore::append(&fcarchive::day_path(&dir, &day(3)), b"\x28\xb5\x2f\xfd broken", false).unwrap();
+        fcarchive::append(&dir, &day(3), &[forecast(at + 60)]).unwrap();
+        let rec = run(&root, h.path(), true, NOW, &quiet()).unwrap();
+        let s = &rec.verified[&format!("{FORECASTS}/{}.jsonl.zst", day(3))];
+        assert_eq!((s.items, s.skipped), (2, 1), "{rec:?}");
+    }
+
+    /// A live day the same as another host's: verified only as that one is; that one failing, it
+    /// fails too.
+    #[test]
+    fn a_host_copy_is_verified_only_with_its_twin() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let twin = format!("mini/{}.bin.zst", day(5));
+        let spoil = |p: &Path| {
+            if p.ends_with(&twin) {
+                std::fs::write(p, b"").unwrap();
+            }
+        };
+        let rec =
+            run(&root, h.path(), false, NOW, &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake })
+                .unwrap();
+        assert!(rec.failed.contains_key(&format!("{LIVE}/{twin}")), "{rec:?}");
+        assert!(rec.failed.contains_key(&format!("{LIVE}/mini-2/{}.bin.zst", day(5))), "{rec:?}");
     }
 
     /// The lead's history file of before its days, folded into them once: each line into its
@@ -885,7 +1053,7 @@ mod tests {
             Path::new(&home),
             true,
             super::super::jobs::now_s(),
-            &Ways { remove: &quiet().remove, after_write: &after },
+            &Ways { remove: &quiet().remove, after_write: &after, brake: &no_brake },
         )
         .unwrap();
         eprintln!(

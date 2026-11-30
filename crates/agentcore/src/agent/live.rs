@@ -805,7 +805,8 @@ impl Store {
             if !day_s.is_empty() {
                 let bytes = zstd::encode_all(&encode(&day_s)[..], 9)?;
                 std::fs::create_dir_all(&dir)?;
-                let (tmp, f) = (dir.join(format!("{name}.tmp")), dir.join(&name));
+                let f = dir.join(&name);
+                let tmp = super::poolstore::tmp_path(&f);
                 std::fs::write(&tmp, &bytes)?;
                 // (Linked into place: a day already there, an import's, is never written over.)
                 let placed = std::fs::hard_link(&tmp, &f);
@@ -1740,6 +1741,33 @@ mod tests {
         let back = decode(&b).unwrap();
         assert_eq!(back[LOAD].buckets(3, 0, u64::MAX), ser.buckets(3, 0, u64::MAX));
         assert_eq!(back[LOAD].buckets(2, 0, u64::MAX), ser.buckets(2, 0, u64::MAX));
+    }
+
+    /// Task #1600: a day the import places after this Mac's listing (between it and the day's
+    /// link) is never written over: the link refuses it, the import's bytes stay, and no temporary
+    /// file is left.
+    #[test]
+    fn a_day_landing_after_the_listing_is_never_written_over() {
+        let home = tempfile::tempdir().unwrap();
+        let day = 86_400;
+        let today = 1_700_000_000 / day * day;
+        let now = today + 3600;
+        let s = Store::new(None, "m1");
+        let mut t = today - 2 * day;
+        while t <= now {
+            s.record(LOAD, t, 1.0);
+            t += 60;
+        }
+        let dir = home.path().join(super::super::poolstore::LIVE).join("m1");
+        // (Listed while empty: the folder isn't looked at again.)
+        let mut done = std::collections::BTreeSet::from([String::new()]);
+        let late = format!("{}.bin.zst", crate::pool::journal::day(today - day).unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&late), b"imported").unwrap();
+        assert_eq!(s.keep_days(home.path(), now, &mut done).unwrap(), 1, "the day before it written, not this one");
+        assert_eq!(std::fs::read(dir.join(&late)).unwrap(), b"imported");
+        assert!(done.contains(&late));
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !store::whole::is_tmp(&e.unwrap().path())));
     }
 
     /// Tasks #624, #1600: each whole day of the last seven kept once on this Mac's disk, one file a

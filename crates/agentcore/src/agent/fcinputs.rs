@@ -248,8 +248,8 @@ impl Input {
 /// line that doesn't read is skipped, said (a damaged frame: `fcarchive::frames_of`).
 pub fn read(dir: &Path, from: u64, to: u64) -> Vec<Input> {
     let mut out = Vec::new();
-    for d in poolstore::days_between(from, to) {
-        let Ok(b) = std::fs::read(day_path(dir, &d)) else { continue };
+    for (d, p) in poolstore::days_in(dir, poolstore::JSONL_ZST, from, to) {
+        let Ok(b) = std::fs::read(p) else { continue };
         fcarchive::frames_of(&b, &d, |frame, v| {
             let frame = Arc::new(frame.to_vec());
             for (k, l) in fcarchive::lines(&v).enumerate() {
