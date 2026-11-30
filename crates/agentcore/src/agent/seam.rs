@@ -270,6 +270,9 @@ pub trait Plan: Send + Sync {
     fn records_only(&self, step: &str) -> bool;
     /// Whether `step` is a fetch: its time is the network's.
     fn fetches(&self, step: &str) -> bool;
+    /// Whether `step` makes what the map serves (its kind's `Pack`): a step of any other kind
+    /// publishes nothing.
+    fn publishes(&self, step: &str) -> bool;
     /// The way `step` runs now: a cost measured another way says nothing of what a run takes now
     /// (a task's kind, or a step the table doesn't know: 0).
     fn cost_version(&self, step: &str) -> u32;

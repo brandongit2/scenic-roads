@@ -11,14 +11,18 @@
 //! manifest come from one brief: the one the lead's coordinator serves, in process
 //! (crate::agent::brief, docs/coordination.md step 8d); the NAS's while it serves none.
 //!
-//! And which are published (task #866): a target is published only while the map (its log as
-//! crate::agent::cataloguesview follows it: `names`, its `f/` names) still names one of its
-//! published files (crate::agent::steps::output_names), sent as `published: {step: [i]}` for every
-//! step whose files are told by name (an empty list: none published) with the map's `seq`
-//! (`catalogue`), both left out before the log is read. A removal (a batch deleting its file) ends a
-//! tile's published life whatever map named it before: Alaska's 4,363 deep packs dropped by
-//! catalogue 756 (29 Oct) had stayed drawn as published, their drop runs' job ends taken as
-//! published once a later catalogue came.
+//! And which are published (task #866): a target is published while the map (its log as
+//! crate::agent::cataloguesview follows it: `files`, its `f/` names and their files) names one of
+//! its published files (crate::agent::steps::output_names) and has each of them as the manifest
+//! does (`published_of`): a target built again with new files since the latest catalogue is still
+//! to publish. Sent as `published: {step: [i]}` for every step whose files are told by name (an
+//! empty list: none published) with the map's `seq` (`catalogue`), both left out before the log is
+//! read. A removal (a batch deleting its file) ends a tile's published life whatever map named it
+//! before: Alaska's 4,363 deep packs dropped by catalogue 756 (29 Oct) had stayed drawn as
+//! published, their drop runs' job ends taken as published once a later catalogue came. Every step
+//! with tile targets that makes what the map serves (`Plan::publishes`) tells its files by name;
+//! the others, the derive and fetch steps' work files, publish nothing, sent as `no_map: [step]`
+//! (task #1602).
 //!
 //! Read only while a page asks (`ask`): a thread of its own reads the brief again when its last read
 //! is older than `EVERY` (the one its coordinator holds, in process; the NAS's while it holds none);
@@ -120,32 +124,65 @@ struct Read {
     steps: Arc<BTreeMap<String, Vec<String>>>,
     empty: Arc<BTreeMap<String, Vec<usize>>>,
     dropped: Arc<BTreeMap<String, Vec<String>>>,
+    /// The told steps' tiles' outputs as the manifest had them (`outputs_of`).
+    outs: Arc<BTreeMap<String, Vec<Option<Outputs>>>>,
+    no_map: Arc<Vec<String>>,
     error: Option<String>,
 }
 
-/// Each told step's tiles in `steps` (`tiles_of`) the latest catalogue publishes: indexes into its
-/// list of the targets one of whose published files (crate::agent::steps::output_names) `has` names.
-pub fn published_of(
+/// A tile's outputs as the build has them: each of its published files' names
+/// (crate::agent::steps::output_names) with the file the manifest gives it, both hashed
+/// (cataloguesview::hash; None: not in the manifest).
+pub type Outputs = Vec<(u64, Option<u64>)>;
+
+/// The outputs (`Outputs`) of each tile in `steps` (`tiles_of`) as manifest `m` has them, in its
+/// step's list's order (None: a tile whose files aren't told by name), for every step whose files
+/// are told by name.
+pub fn outputs_of(
     the_plan: &dyn Plan,
     steps: &BTreeMap<String, Vec<String>>,
-    has: impl Fn(&str) -> bool,
-) -> BTreeMap<String, Vec<usize>> {
+    m: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<Option<Outputs>>> {
+    use super::cataloguesview::hash;
     let mut out = BTreeMap::new();
     for (step, tiles) in steps {
-        let mut told = false;
-        let mut on = vec![];
-        for (i, t) in tiles.iter().enumerate() {
-            let Some(names) = the_plan.output_names(step, t) else { continue };
-            told = true;
-            if names.iter().any(|n| has(n)) {
-                on.push(i);
-            }
-        }
-        if told {
-            out.insert(step.clone(), on);
+        let outs: Vec<Option<Outputs>> = tiles
+            .iter()
+            .map(|t| {
+                let names = the_plan.output_names(step, t)?;
+                Some(names.iter().map(|n| (hash(n), m.get(n).map(|c| hash(c)))).collect())
+            })
+            .collect();
+        if outs.iter().any(Option::is_some) {
+            out.insert(step.clone(), outs);
         }
     }
     out
+}
+
+/// Each told step's tiles (`outputs_of`) the latest catalogue publishes as built: indexes into its
+/// list of the tiles the map (`on_map`: a name's file, hashed; None: not on the map) names an output
+/// of, with each of their outputs the file the build has (one the build dropped, gone from the map
+/// too). A tile built again since that catalogue, its files changed, isn't: its build is still to
+/// publish.
+pub fn published_of(
+    outs: &BTreeMap<String, Vec<Option<Outputs>>>,
+    on_map: impl Fn(u64) -> Option<u64>,
+) -> BTreeMap<String, Vec<usize>> {
+    let as_built =
+        |o: &Outputs| o.iter().any(|(n, _)| on_map(*n).is_some()) && o.iter().all(|(n, file)| on_map(*n) == *file);
+    outs.iter()
+        .map(|(step, tiles)| {
+            let on = tiles.iter().enumerate().filter(|(_, o)| o.as_ref().is_some_and(as_built)).map(|(i, _)| i);
+            (step.clone(), on.collect())
+        })
+        .collect()
+}
+
+/// The steps in `steps` (`tiles_of`) that publish nothing (`Plan::publishes`: a derive or fetch
+/// step's work files): the page draws their tiles only while queued or under way.
+pub fn no_map_of(the_plan: &dyn Plan, steps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    steps.keys().filter(|s| !the_plan.publishes(s)).cloned().collect()
 }
 
 pub struct BuiltView {
@@ -185,8 +222,8 @@ impl BuiltView {
 
     /// A page's ask: the reader started when it isn't running and the keys weren't read in the last
     /// `EVERY` (and the catalogues' reader, when due); the last read: `{at, steps: {step: [z/x/y]},
-    /// empty: {step: [i]}, dropped: {step: [z/x/y]}, error}`, with `published: {step: [i]}` and `catalogue` once the
-    /// catalogues are read.
+    /// empty: {step: [i]}, dropped: {step: [z/x/y]}, no_map: [step], error}`, with `published:
+    /// {step: [i]}` and `catalogue` once the catalogues are read.
     pub fn ask(self: &Arc<Self>) -> Value {
         let due = self.read.lock().unwrap().read.is_none_or(|t| t.elapsed() >= EVERY);
         if due && !self.reading.swap(true, Ordering::SeqCst) {
@@ -199,19 +236,26 @@ impl BuiltView {
                 self.reading.store(false, Ordering::SeqCst);
             }
         }
-        let names = self.catalogues.as_ref().and_then(|cv| {
+        let files = self.catalogues.as_ref().and_then(|cv| {
             cv.wake();
-            cv.names()
+            cv.files()
         });
-        let (at, steps, empty, dropped, error) = {
+        let (at, steps, empty, dropped, outs, no_map, error) = {
             let r = self.read.lock().unwrap();
-            (r.at, r.steps.clone(), r.empty.clone(), r.dropped.clone(), r.error.clone())
+            (
+                r.at,
+                r.steps.clone(),
+                r.empty.clone(),
+                r.dropped.clone(),
+                r.outs.clone(),
+                r.no_map.clone(),
+                r.error.clone(),
+            )
         };
-        let mut a =
-            serde_json::json!({ "at": at, "steps": *steps, "empty": *empty, "dropped": *dropped, "error": error });
-        if let Some((n, names)) = names {
-            let has = |s: &str| names.contains(&super::cataloguesview::hash(s));
-            a["published"] = serde_json::json!(published_of(self.the_plan, &steps, has));
+        let mut a = serde_json::json!({ "at": at, "steps": *steps, "empty": *empty, "dropped": *dropped,
+            "no_map": *no_map, "error": error });
+        if let Some((n, files)) = files {
+            a["published"] = serde_json::json!(published_of(&outs, |nh| files.get(&nh).copied()));
             a["catalogue"] = n.into();
         }
         a
@@ -232,16 +276,20 @@ impl BuiltView {
         let got = brief.map(|b| {
             let steps = tiles_of(self.the_plan, &b.keys);
             let empty = empty_of(self.the_plan, &steps, &b.manifest);
-            (steps, empty, dropped_of(self.the_plan, &b.keys))
+            let outs = outputs_of(self.the_plan, &steps, &b.manifest);
+            let no_map = no_map_of(self.the_plan, &steps);
+            (steps, empty, dropped_of(self.the_plan, &b.keys), outs, no_map)
         });
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut r = self.read.lock().unwrap();
         r.read = Some(Instant::now());
         match got {
-            Ok((s, e, d)) => {
+            Ok((s, e, d, o, n)) => {
                 r.steps = Arc::new(s);
                 r.empty = Arc::new(e);
                 r.dropped = Arc::new(d);
+                r.outs = Arc::new(o);
+                r.no_map = Arc::new(n);
                 r.at = now;
                 r.error = None;
             }
@@ -288,6 +336,7 @@ mod tests {
         assert!(a["error"].is_null() && a["at"].as_u64().unwrap() > 0);
         assert_eq!(a["empty"], serde_json::json!({ "terrain-deep": [0] }), "no pack named: nothing to publish");
         assert!(a.get("published").is_none(), "no catalogues told: not said");
+        assert_eq!(a["no_map"], serde_json::json!([]), "terrain-deep publishes");
         let mut k = Keys::default();
         k.record("terrain-deep", &[("10/1/2".into(), "k1".into())]);
         let none = super::super::steps::none_key("terrain-deep", "10/3/4").unwrap();
@@ -317,12 +366,16 @@ mod tests {
             ("layers/terrain/deep/10-3-4".to_string(), "x".to_string()),
             ("layers/slope/deep/10-1-2".into(), "y".into()),
             ("layers/terrain/hi/6-1-2".into(), "z".into()),
+            ("layers/terrain/root/0-0-0".into(), "r".into()),
         ]
         .into();
         let steps = tiles_of(crate::agent::seam::for_tests(), &k);
         let e = empty_of(crate::agent::seam::for_tests(), &steps, &m);
         assert_eq!(e["terrain-deep"], [0, 2], "10/1/2 and 10/5/6 made no pack");
-        assert_eq!(e.len(), 1, "slope-deep's and terrain-hi's are named; the root's not told: {e:?}");
+        assert_eq!(e.len(), 1, "slope-deep's, terrain-hi's and the root's are named: {e:?}");
+        let mut no_root = m.clone();
+        no_root.remove("layers/terrain/root/0-0-0");
+        assert_eq!(empty_of(crate::agent::seam::for_tests(), &steps, &no_root)["terrain-root"], [0], "the root's told");
     }
 
     #[test]
@@ -338,12 +391,13 @@ mod tests {
         assert_eq!(e["terrain-hi"], [0], "no hi tiles made: listed, nothing to publish");
     }
 
-    /// Task #866: a tile is published only while the map names its output; a batch deleting its file
-    /// (a drop) ends it, though an earlier map named it.
+    /// Task #866: a tile is published only while the map names its output as built; a batch deleting
+    /// its file (a drop) ends it, though an earlier map named it.
     #[test]
     fn published_only_while_the_latest_catalogue_names_it() {
-        use super::super::cataloguesview::{hash, CataloguesView};
-        let f = |n: &str| serde_json::json!({"file": format!("{n}.aaaa.pack"), "size": 1, "fmt": 1});
+        use super::super::cataloguesview::CataloguesView;
+        let file = |n: &str| format!("{n}.aaaa.pack");
+        let f = |n: &str| serde_json::json!({"file": file(n), "size": 1, "fmt": 1});
         let (deep, fine, hi) = ("layers/terrain/deep/10-1-2", "layers/terrain/fine/10-3-4", "layers/terrain/hi/6-1-2");
         let c1: store::catalogue::Catalogue = serde_json::from_value(serde_json::json!({"n": 1, "fmt": 2,
             "created": "2026-10-29T00:00:00Z",
@@ -364,26 +418,65 @@ mod tests {
             super::super::publish::Writer::new(crate::agent::seam::for_tests(), d.path().join("maplog"), here.clone());
         w.publish(c1, false, std::time::SystemTime::now());
         let cv = CataloguesView::new(crate::agent::seam::for_tests(), here.feed.clone(), None);
-        assert!(cv.names().is_none(), "nothing read yet");
+        assert!(cv.files().is_none(), "nothing read yet");
         cv.refresh();
         let steps: BTreeMap<String, Vec<String>> = [
             ("terrain-deep".to_string(), vec!["10/1/2".to_string(), "10/3/4".into(), "10/5/6".into()]),
             ("terrain-hi".into(), vec!["6/1/2".into()]),
             ("pack".into(), vec!["6/1/2".into()]),
+            ("bldprep".into(), vec!["6/1/2".into()]),
         ]
         .into();
-        let (n, names) = cv.names().unwrap();
+        let plan = crate::agent::seam::for_tests();
+        let m: BTreeMap<String, String> = [deep, fine, hi].iter().map(|n| (n.to_string(), file(n))).collect();
+        let outs = outputs_of(plan, &steps, &m);
+        assert!(!outs.contains_key("bldprep"), "a work step's files aren't told");
+        let (n, files) = cv.files().unwrap();
         assert_eq!(n, 1);
-        let p = published_of(crate::agent::seam::for_tests(), &steps, |s| names.contains(&hash(s)));
+        let p = published_of(&outs, |nh| files.get(&nh).copied());
         assert_eq!(p["terrain-deep"], [0, 1], "10/5/6 never named");
         assert_eq!(p["terrain-hi"], [0]);
-        assert!(!p.contains_key("pack"), "a work step's files aren't told");
+        assert_eq!(p["pack"], Vec::<usize>::new(), "told, its files not on the map");
+        // Built again since: 10/1/2's pack made anew, its new file not on the map yet.
+        let mut again = m.clone();
+        again.insert(deep.into(), format!("{deep}.bbbb.pack"));
+        let p = published_of(&outputs_of(plan, &steps, &again), |nh| files.get(&nh).copied());
+        assert_eq!(p["terrain-deep"], [1], "built again: still to publish");
         w.publish(c2, false, std::time::SystemTime::now());
         cv.refresh();
-        let (n, names) = cv.names().unwrap();
+        let (n, files) = cv.files().unwrap();
         assert_eq!(n, 2);
-        let p = published_of(crate::agent::seam::for_tests(), &steps, |s| names.contains(&hash(s)));
+        let p = published_of(&outs, |nh| files.get(&nh).copied());
         assert_eq!(p["terrain-deep"], [0], "the dropped pack's tile is published no more");
         assert_eq!(p["terrain-hi"], Vec::<usize>::new(), "told, none published");
+    }
+
+    /// A tile is published as built: the map names one of its outputs, and has each with the file
+    /// the build has (one the build dropped gone from the map too).
+    #[test]
+    fn published_as_built() {
+        let outs: BTreeMap<String, Vec<Option<Outputs>>> = [(
+            "pack".to_string(),
+            vec![
+                Some(vec![(1, Some(10)), (2, Some(20)), (3, None)]),
+                Some(vec![(4, Some(40)), (5, Some(50))]),
+                Some(vec![(6, None)]),
+                Some(vec![(7, Some(70)), (8, None)]),
+                None,
+            ],
+        )]
+        .into();
+        // (The map: 1, 2 as built, 3 not there; 4 as built, 5 an older file; 6 not there; 7 as
+        // built and 8, dropped by the build, still there.)
+        let map: BTreeMap<u64, u64> = [(1, 10), (2, 20), (4, 40), (5, 49), (7, 70), (8, 80)].into();
+        let p = published_of(&outs, |n| map.get(&n).copied());
+        assert_eq!(p["pack"], [0], "1: an older file; 2: none on the map; 3: a drop to publish; 4: not told");
+        let steps: BTreeMap<String, Vec<String>> =
+            ["bldprep", "pack", "lake-depth", "terrain-root", "pyramids-fill"].map(|s| (s.to_string(), vec![])).into();
+        assert_eq!(
+            no_map_of(crate::agent::seam::for_tests(), &steps),
+            ["bldprep", "lake-depth", "pyramids-fill"],
+            "a derive or fetch step's"
+        );
     }
 }

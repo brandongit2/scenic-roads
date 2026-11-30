@@ -22,8 +22,9 @@
 //! the lead's, docs/formats.md, The map and its log). What it keeps, in the agent's folder
 //! (`KEPT`), saved once a refresh applied a batch: its entries, the `seq` they reach, each tile
 //! section's key with its name (hashed), and every `f/` name with its file (both hashed: a file
-//! set again unchanged, its size alone, publishes nothing; the names are what the map's finished
-//! tiles are published by, crate::agent::builtview, task #866) and its last publish. Never a catalogue. So it goes on from where it was after a restart, as deep as it has
+//! set again unchanged, its size alone, publishes nothing; a finished tile is published while the
+//! map has each of its outputs' names with the file the build has, crate::agent::builtview, task
+//! #866) and its last publish. Never a catalogue. So it goes on from where it was after a restart, as deep as it has
 //! followed the log. A view with nothing kept starts at the map's `seq` with one entry, `first`,
 //! publishing every tile the map names (what was there before isn't known); one told to reset (the
 //! log no longer holds the batches after its `seq`: a new lead's log) takes the map again and adds
@@ -37,7 +38,7 @@ use super::bus::Snap;
 use super::seam::Plan;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -354,14 +355,14 @@ fn map_of(feed: &Feed) -> anyhow::Result<Arc<Map>> {
     feed.map().ok_or_else(|| anyhow::anyhow!("the map's log isn't open yet"))
 }
 
-/// What the view shows (`answer`, `names`), as its reader last made it.
+/// What the view shows (`answer`, `files`), as its reader last made it.
 #[derive(Default)]
 struct Shown {
     entries: Vec<Entry>,
     latest: Option<u64>,
     error: Option<String>,
-    /// The `f/` names at `latest` (`names`).
-    names: Arc<HashSet<u64>>,
+    /// The `f/` names at `latest` with their files (`files`).
+    files: Arc<HashMap<u64, u64>>,
     times: Arc<Times>,
 }
 
@@ -501,10 +502,11 @@ impl CataloguesView {
         }
     }
 
-    /// The last batch applied and every `f/` name of the map then (`hash`); None before the first.
-    pub fn names(&self) -> Option<(u64, Arc<HashSet<u64>>)> {
+    /// The last batch applied and every `f/` name of the map then with its file (both `hash`ed);
+    /// None before the first.
+    pub fn files(&self) -> Option<(u64, Arc<HashMap<u64, u64>>)> {
         let s = self.shown.get();
-        s.latest.map(|n| (n, s.names.clone()))
+        s.latest.map(|n| (n, s.files.clone()))
     }
 
     /// The answer now: `catalogs` after `after` (all with none), the last applied (`latest`),
@@ -585,11 +587,7 @@ impl CataloguesView {
             }
         }
         if st.kept.seq != shown.latest || error != shown.error {
-            let names = if st.kept.seq == shown.latest {
-                shown.names.clone()
-            } else {
-                Arc::new(st.kept.files.keys().copied().collect())
-            };
+            let files = if st.kept.seq == shown.latest { shown.files.clone() } else { Arc::new(st.kept.files.clone()) };
             let times = if st.kept.seq == shown.latest {
                 shown.times.clone()
             } else {
@@ -597,7 +595,7 @@ impl CataloguesView {
                 tiles.sort_unstable();
                 Arc::new(Times { tiles, published: st.kept.published.clone() })
             };
-            self.shown.set(Shown { entries: st.kept.entries.clone(), latest: st.kept.seq, error, names, times });
+            self.shown.set(Shown { entries: st.kept.entries.clone(), latest: st.kept.seq, error, files, times });
         }
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(st);
     }
@@ -889,14 +887,14 @@ mod tests {
             lead.publish(&c);
         }
         v.refresh();
-        let steps: Vec<String> = ["terrain-deep", "slope-deep", "terrain-hi", "pack"].map(String::from).into();
+        let steps: Vec<String> = ["terrain-deep", "slope-deep", "terrain-hi", "pois"].map(String::from).into();
         let (t10, t6) = (349 * 1024 + 259, 21 * 64 + 16);
         let hour = |h: u64| unix_of("2026-10-23T00:00:00Z").unwrap() + h * 3600;
         let want = json!({
             "terrain-deep": [{"n": 1, "t": hour(0), "first": true, "z10": [t10]}],
             "slope-deep": [{"n": 2, "t": hour(1), "z10": [t10]}],
             "terrain-hi": [{"n": 3, "t": hour(2), "z6": [t6]}],
-            "pack": null,
+            "pois": null,
         });
         assert_eq!(v.answer(None, &steps)["steps"], want);
         // (Every step's entries as before: 2 published the z10 tile and its z6 one.)

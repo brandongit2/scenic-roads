@@ -236,21 +236,27 @@ The Jobs tab's stages are the one exception.
   - **completed, not yet on the map** and **on the map** (the states `completed` and `published`): the finished tiles (`sums.js`
     finishedTiles, #674: every tile the build's keys record as built, `/api/built`, and those the
     history's ends held finished in the Jobs tab's past window, not merged into the keys yet; its
-    time and Mac the last end held for it); published when finished by the last map update's time
-    (one with no end held when the oldest event the page holds is by then) and, for a step whose
-    files are told by name (`agent::steps::output_names`: deep, hi, lo, trees, depth, buildings,
-    unit), only while the latest map still names one of its outputs (`/api/built`'s
-    `published`, #866: a batch deleting its entry ends a tile's time on the map whatever map
-    named it before), else completed:
-    completed pale under a dashed outline, each fading in as it comes. An end for a tile whose
+    time and Mac the last end held for it). Every step making what the map serves (its kind
+    `Pack`) tells its files by name (`agent::steps::output_names`: deep, hi, lo, trees, depth,
+    buildings, unit, pack and lo's map tiles, the roots), and a tile of one is published while
+    the latest map names one of its outputs and has each with the file the build has
+    (`/api/built`'s `published`, #866: a batch deleting its entry ends a tile's time on the map
+    whatever map named it before; a tile built again with new files is still to publish), else
+    completed; one before the catalogues are read, or ended after the keys were read, is completed
+    too (the page asks `/api/built` again within seconds until its answer names a map update).
+    The steps that publish nothing (`/api/built`'s `no_map`, from the steps' kinds: the derive and
+    fetch steps' work files, bldprep, lake-depth, peaks, pois, pyramids-fill) have no finished
+    tiles on the map, in its totals or in its legend's counts; their queued and running tiles are
+    drawn as any other.
+    Completed pale under a dashed outline, each fading in as it comes. An end for a tile whose
     record is a drop's none key (`/api/built`'s `dropped`, ended by when the keys were read) is
     the drop run's: not drawn at all (Alaska's deep drops of 29 Oct had been
     drawn as published from their job ends). Tiles on the map are drawn
     only while a step or stage is soloed, by when a map update last changed each (#833).
   - **built, nothing for the map** (#839): a finished tile whose job made no file for the map (a
     deep tile with no fine data there: its run finds none in its presence grids, logs "nothing
-    stored, no pack" and is recorded done), told by `/api/built`'s `empty` before the map's
-    time is compared, as no map will name it. Hidden until toggled on in the legend (counted
+    stored, no pack" and is recorded done), told by `/api/built`'s `empty`, as no map will name
+    it. Hidden until toggled on in the legend (counted
     there all the same, not in a step's count), then barely tinted under a hairline; its card says
     no files were made. The checklist counts them apart: "7,837 z10 tiles done (6,814 with
     nothing for the map)", on the page and in `scenic status`. A deep tile the plan knows has no
@@ -262,8 +268,9 @@ The Jobs tab's stages are the one exception.
   again, its finished tile isn't drawn. It was on the map before (sums.js publishedBefore) when a
   map update kept changed its step's own output there (#994: `/api/catalogs`' `steps`, the last
   map update giving one of its names or a new file of it), record or not; for a step whose files
-  aren't told by name, its tile's last map update (any step's files there), counted only when its
-  step's key records it built (current or not, or an end held names it). A solo then draws the queued tile in that map update's
+  those times don't tell by name (a root's, its one tile at z0), its tile's last map update (any
+  step's files there), counted only when its step's key records it built (current or not, or an
+  end held names it); a step that publishes nothing never was. A solo then draws the queued tile in that map update's
   age colour, fainter than one on the map, under its dotted queued outline, and its card says when
   it was last on the map. Nothing new is in the status for it: `/api/built` and `/api/catalogs`
   hold both (the page asks `/api/built` again within seconds while the agent's first read is
@@ -294,8 +301,8 @@ The Jobs tab's stages are the one exception.
   world's, are painted by when a map update last changed that step's own outputs there
   (`catalogues.js` stepPublishedAt, #994: `/api/catalogs`' `steps`, asked for as a solo first
   needs a step; a slope-deep pack published leaves terrain-deep's tile as old as it was). A step
-  whose files aren't told by name (pack, lo, peaks, pois, bldprep, pyramids-fill, the roots) takes
-  any step's time at its tile (publishedAt: the tile's own z3 or z6 time, a deeper tile's z6 one, the root's newest z3 one). Then "Show only
+  whose files those times don't tell by name (the roots, at z0; the steps that publish nothing
+  have no tiles on the map) takes any step's time at its tile (publishedAt: the tile's own z3 or z6 time, a deeper tile's z6 one, the root's newest z3 one). Then "Show only
   for" one pool member (the tiles it ran, runs or will run: the history's ends, its running jobs
   and leases, the queue's placed on it).
   Then the **age controls** (`catalogues.js`, #629; top-level since #685, applying the same to

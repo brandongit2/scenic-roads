@@ -51,22 +51,63 @@ test('map: every tile the keys record stays finished, whatever the window and ev
   const f = finishedTiles(ends, 5000, built);
   assert.deepEqual([...f.keys()].sort(), ['terrain-deep 10/100/100', 'terrain-deep 10/257/342', 'terrain-deep 10/257/343', 'terrain-deep 10/264/360']);
   assert.deepEqual(f.get('terrain-deep 10/257/342'), { t: 1000, step: 'terrain-deep', worker: 'mini #3' }, 'its end held: its time, before the window too');
-  assert.deepEqual(f.get('terrain-deep 10/100/100'), { t: null, before: null, step: 'terrain-deep', worker: null }, 'none held');
+  assert.deepEqual(f.get('terrain-deep 10/100/100'), { t: null, step: 'terrain-deep', worker: null }, 'none held');
   // (The page's events gone, a new numbering: the recorded tiles stay.)
   assert.equal(finishedTiles([], 5000, built).size, 4);
   // (Finished, not merged into the keys yet: from its end.)
   assert.ok(finishedTiles([{ kind: 'done', step: 'terrain-deep', t: 9500, targets: ['10/1/1'] }], 5000, built).has('terrain-deep 10/1/1'));
-  // (One with no end held finished before the oldest event held: published when that's by the
-  // catalogue's time, else it can't be told and isn't claimed.)
-  const held = finishedTiles(ends, 5000, built, 900);
-  assert.equal(held.get('terrain-deep 10/100/100').before, 900);
+  // (Published by the latest catalogue's word alone (#866, #1602), whenever each finished.)
   const both = (v) => new Map([...v.finished, ...v.published]);
-  const fin = both(mapTiles(new Map(), new Map(), held, {}, { pubAt: 8000 }));
-  assert.deepEqual([...fin].map(([k, v]) => [k.split(' ')[1], v.state]).sort(), [['10/100/100', 'published'], ['10/257/342', 'published'], ['10/257/343', 'published'], ['10/264/360', 'completed']]);
-  assert.equal(mapTiles(new Map(), new Map(), finishedTiles(ends, 5000, built, 8500), {}, { pubAt: 8000 }).finished.get('terrain-deep 10/100/100').state, 'completed', 'held from after the catalogue');
-  assert.equal(mapTiles(new Map(), new Map(), f, {}, { pubAt: 8000 }).finished.get('terrain-deep 10/100/100').state, 'completed', 'nothing held');
-  assert.equal(mapTiles(new Map(), new Map(), f, {}, {}).finished.get('terrain-deep 10/100/100').state, 'completed', 'no catalogue: none published');
+  const told = finishedTiles(ends, 5000, built, {}, { published: { 'terrain-deep': [0, 3] }, readAt: 9900 });
+  const fin = both(mapTiles(new Map(), new Map(), told, {}));
+  assert.deepEqual([...fin].map(([k, v]) => [k.split(' ')[1], v.state]).sort(), [['10/100/100', 'published'], ['10/257/342', 'published'], ['10/257/343', 'completed'], ['10/264/360', 'completed']]);
+  assert.equal(mapTiles(new Map(), new Map(), f, {}, {}).finished.get('terrain-deep 10/100/100').state, 'completed', 'no catalogue read: none published');
   assert.equal(mapTiles(new Map(), new Map(), f, { member: 'm6' }, {}).finished.size, 1, 'a member: the tiles its ends name');
+});
+
+test('map: a tile is published by the catalogue alone, whatever the history holds (#1602)', () => {
+  // (Live, 30 Nov: the page's history began after the last catalogue, 3219 of 22 Nov; every pack,
+  // lo and root tile ended in it read "completed, not yet on the map", the map caught up.)
+  const readAt = 2000;
+  const ends = [
+    { kind: 'end', step: 'pack', t: 1500, worker: 'm4', targets: ['6/1/1', '6/1/2'] },
+    { kind: 'end', step: 'lo', t: 1500, worker: 'm4', targets: ['3/0/0'] },
+    { kind: 'end', step: 'terrain-root', t: 1500, worker: 'm4', targets: ['terrain-root'] },
+    { kind: 'end', step: 'pack', t: readAt + 10, worker: 'm4', targets: ['6/1/3'] },
+  ];
+  const built = { pack: ['6/1/1', '6/1/2', '6/1/3'], lo: ['3/0/0'], 'terrain-root': ['0/0/0'] };
+  const published = { pack: [0, 2], lo: [0], 'terrain-root': [0] };
+  const states = (f) => Object.fromEntries([...both(mapTiles(new Map(), new Map(), f, {}))].map(([k, v]) => [k, v.state]));
+  const both = (v) => new Map([...v.finished, ...v.published]);
+  assert.deepEqual(states(finishedTiles(ends, 0, built, {}, { published, readAt })), {
+    'pack 6/1/1': 'published', // a named step's, the catalogue has it
+    'pack 6/1/2': 'completed', // the catalogue hasn't it as built
+    'pack 6/1/3': 'completed', // built again after the keys were read: the catalogue's word is of the build before
+    'lo 3/0/0': 'published',
+    'terrain-root 0/0/0': 'published', // a root step's, its root tile
+  });
+  // (Ended by the keys' read: the catalogue's word holds.)
+  assert.equal(states(finishedTiles(ends, 0, built, {}, { published, readAt: readAt + 10 }))['pack 6/1/3'], 'published');
+});
+
+test('map: a step that publishes nothing has no finished tiles; its queued and running ones stay (#1602)', () => {
+  const noMap = ['bldprep', 'peaks'];
+  const ends = [
+    { kind: 'end', step: 'bldprep', t: 100, worker: 'm4', targets: ['6/1/1'] },
+    { kind: 'end', step: 'peaks', t: 100, worker: 'm4', targets: ['6/2/2'] },
+    { kind: 'end', step: 'pack', t: 100, worker: 'm4', targets: ['6/1/1'] },
+  ];
+  const built = { bldprep: ['6/1/1', '6/3/3'], peaks: ['6/2/2'], pack: ['6/1/1'] };
+  const done = finishedTiles(ends, 0, built, {}, { published: { pack: [0] }, readAt: 200, noMap });
+  assert.deepEqual([...done.keys()], ['pack 6/1/1'], 'neither recorded nor ended: no finished tile of theirs');
+  assert.equal(finishedTiles(ends, 0, built, {}, { published: { pack: [0] }, readAt: 200 }).size, 4, 'told nothing: drawn');
+  const running = new Map([['bldprep 6/4/4', { step: 'bldprep', frac: 0.5, current: true, run: { mac: 'm4' } }]]);
+  const queued = new Map([['bldprep 6/1/1', { step: 'bldprep', at: 300, mac: 'm4' }], ['peaks 6/5/5', { step: 'peaks', at: 300, mac: 'm4' }]]);
+  const m = mapTiles(running, queued, done, {});
+  assert.deepEqual([...m.running].map(([k, v]) => `${k}:${v.state}`), ['bldprep 6/4/4:progress']);
+  assert.deepEqual([...m.queued].map(([k, v]) => `${k}:${!!v.built}`), ['bldprep 6/1/1:false', 'peaks 6/5/5:false'], 'queued, never on the map before');
+  assert.deepEqual([...m.published.keys()], ['pack 6/1/1']);
+  assert.equal(m.finished.size, 0);
 });
 
 test('map: a tile built with nothing for the map is its own state, hidden until shown (#839)', () => {
@@ -74,14 +115,14 @@ test('map: a tile built with nothing for the map is its own state, hidden until 
   // published with no catalogue.)
   const ends = [{ kind: 'end', step: 'terrain-deep', t: 1000, worker: 'mini #3', targets: ['10/266/334'] }];
   const built = { 'terrain-deep': ['10/266/334', '10/266/335', '10/266/336'] };
-  const f = finishedTiles(ends, 5000, built, 900, { 'terrain-deep': [0, 2] });
-  assert.deepEqual(f.get('terrain-deep 10/266/334'), { t: 1000, step: 'terrain-deep', worker: 'mini #3', none: true }, 'its end held, still none');
+  const f = finishedTiles(ends, 5000, built, { 'terrain-deep': [0, 2] }, { published: { 'terrain-deep': [1] } });
+  assert.deepEqual(f.get('terrain-deep 10/266/334'), { t: 1000, step: 'terrain-deep', worker: 'mini #3', none: true, pub: false }, 'its end held, still none');
   assert.equal(f.get('terrain-deep 10/266/336').none, true);
   assert.equal(f.get('terrain-deep 10/266/335').none, undefined);
-  const hidden = mapTiles(new Map(), new Map(), f, {}, { pubAt: 8000 });
+  const hidden = mapTiles(new Map(), new Map(), f, {});
   assert.deepEqual([...hidden.finished.keys()], [], 'empty: hidden by default');
   assert.deepEqual([...hidden.published.keys()], ['terrain-deep 10/266/335'], 'the one with a pack: published');
-  const shown = mapTiles(new Map(), new Map(), f, { tiles: { empty: true } }, { pubAt: 8000 });
+  const shown = mapTiles(new Map(), new Map(), f, { tiles: { empty: true } });
   assert.deepEqual([...shown.finished].map(([k, v]) => [k.split(' ')[1], v.state]).sort(), [['10/266/334', 'empty'], ['10/266/336', 'empty']], 'before the catalogue check');
   assert.equal(mapTiles(new Map(), new Map(), f, { tiles: { empty: true } }, { solo: ['slope-deep'] }).finished.size, 0, 'another step soloed');
 });
@@ -99,16 +140,18 @@ test('map: published only while the latest catalogue names its output; a drop le
   const built = { 'terrain-deep': ['10/266/335', '10/266/336'], 'terrain-hi': ['6/1/1'] };
   const published = { 'terrain-deep': [0], 'terrain-hi': [] };
   const dropped = { 'terrain-deep': ['10/10/337'] };
-  const f = finishedTiles(ends, 0, built, 900, {}, { published, dropped, readAt });
+  const f = finishedTiles(ends, 0, built, {}, { published, dropped, readAt });
   assert.equal(f.has('terrain-deep 10/10/337'), false, 'the drop: no tile');
   assert.equal(f.has('terrain-deep 10/9/9'), true, 'ended after the keys were read: kept');
   assert.equal(f.get('terrain-hi 6/1/1').pub, false, 'its end taken, the catalogue still says');
-  const m = mapTiles(new Map(), new Map(), f, {}, { pubAt: readAt });
-  assert.deepEqual([...m.published.keys()].sort(), ['pack 6/1/1', 'terrain-deep 10/266/335', 'terrain-deep 10/9/9'], 'a work step by its time as before');
+  const m = mapTiles(new Map(), new Map(), f, {});
+  assert.deepEqual([...m.published.keys()].sort(), ['terrain-deep 10/266/335']);
   assert.equal(m.finished.get('terrain-deep 10/266/336').state, 'completed', 'not named by the latest: not published');
   assert.equal(m.finished.get('terrain-hi 6/1/1').state, 'completed');
-  // (No catalogue read yet: the time rule, as before.)
-  const old = finishedTiles(ends, 0, built, 900);
+  assert.equal(m.finished.get('terrain-deep 10/9/9').state, 'completed', 'not in the keys read: not told published');
+  assert.equal(m.finished.get('pack 6/1/1').state, 'completed', 'not recorded: not told published');
+  // (No keys read yet: the drop's end can't be told from a build's.)
+  const old = finishedTiles(ends, 0, built);
   assert.ok(old.has('terrain-deep 10/10/337'));
 });
 
@@ -123,15 +166,15 @@ test('map: the queue from the forecast, the earliest where two Macs name a tile 
 test('map: the view keeps tiles by state, member, tile level and solo (#615, #627, #685)', () => {
   const running = new Map([['unit 6/1/1', { step: 'unit', frac: 0, run: { mac: 'A' } }], ['unit 6/1/2', { step: 'unit', frac: 0.4, current: true, run: { mac: 'A' } }], ['slope 6/1/3', { step: 'slope', frac: 1, run: { mac: 'B #2' } }]]);
   const queued = new Map([['unit 6/3/3', { step: 'unit', at: 5, mac: 'B' }], ['unit 6/2/2', { step: 'unit', at: 9, mac: 'A' }], ['unit 6/1/1', { step: 'unit', at: 1, mac: 'A' }]]);
-  const done = new Map([['pack 3/0/0', { t: 100, step: 'pack', worker: 'B' }], ['unit 6/2/2', { t: 300, step: 'unit', worker: 'A' }], ['unit 6/1/2', { t: 50, step: 'unit', worker: 'A' }], ['unit 6/4/4', { t: 150, step: 'unit', worker: 'A' }]]);
+  const done = new Map([['pack 3/0/0', { t: 100, step: 'pack', worker: 'B', pub: true }], ['unit 6/2/2', { t: 300, step: 'unit', worker: 'A', pub: false }], ['unit 6/1/2', { t: 50, step: 'unit', worker: 'A', pub: true }], ['unit 6/4/4', { t: 150, step: 'unit', worker: 'A', pub: true }]]);
   const keys = (v) => Object.fromEntries(Object.entries(v).map(([k, m]) => [k, [...m.keys()].sort()]));
   const states = (v) => [...v.running, ...v.queued, ...v.finished, ...v.published].map(([k, x]) => `${k}:${x.state}`).sort();
   // (Running first, then the queue (built before, to be built again: its finished tile not drawn), then finished.)
-  assert.deepEqual(states(mapTiles(running, queued, done, {}, { pubAt: 200 })), ['pack 3/0/0:published', 'slope 6/1/3:completed', 'unit 6/1/1:queued', 'unit 6/1/2:progress', 'unit 6/2/2:queued', 'unit 6/3/3:queued', 'unit 6/4/4:published']);
+  assert.deepEqual(states(mapTiles(running, queued, done, {})), ['pack 3/0/0:published', 'slope 6/1/3:completed', 'unit 6/1/1:queued', 'unit 6/1/2:progress', 'unit 6/2/2:queued', 'unit 6/3/3:queued', 'unit 6/4/4:published']);
   // (Published tiles always apart, drawn only for a solo (#833); queued off.)
-  assert.deepEqual(keys(mapTiles(running, queued, done, { tiles: { queued: false } }, { pubAt: 200 })), { running: ['slope 6/1/3', 'unit 6/1/2'], queued: [], finished: [], published: ['pack 3/0/0', 'unit 6/4/4'] });
+  assert.deepEqual(keys(mapTiles(running, queued, done, { tiles: { queued: false } })), { running: ['slope 6/1/3', 'unit 6/1/2'], queued: [], finished: [], published: ['pack 3/0/0', 'unit 6/4/4'] });
   // (A queued tile built before, whenever, published or not: `built` (#833, the page then asks the catalogues when it was last published); one never built, not.)
-  for (const pubAt of [400, 200, null]) assert.deepEqual([...mapTiles(running, queued, done, {}, { pubAt }).queued].map(([k, v]) => `${k}:${!!v.built}`).sort(), ['unit 6/2/2:true', 'unit 6/3/3:false']);
+  assert.deepEqual([...mapTiles(running, queued, done, {}).queued].map(([k, v]) => `${k}:${!!v.built}`).sort(), ['unit 6/2/2:true', 'unit 6/3/3:false']);
   // (Published before (#833 review, #994): by the step's own outputs when a catalogue kept
   // published them, record or not; by any step's at its tile (a step whose files aren't told by
   // name) only when built too. Asked by its step.)
@@ -144,15 +187,16 @@ test('map: the view keeps tiles by state, member, tile level and solo (#615, #62
   assert.equal(publishedBefore('pack 6/3/3', { step: 'pack' }, at), null);
   assert.equal(publishedBefore('worldwide', { step: 'unit', built: true }, at), null);
   // (No catalogue yet: nothing published, every finish completed.)
-  assert.deepEqual(states(mapTiles(new Map(), new Map(), done, {})), ['pack 3/0/0:completed', 'unit 6/1/2:completed', 'unit 6/2/2:completed', 'unit 6/4/4:completed']);
+  const untold = new Map([...done].map(([k, { pub, ...d }]) => [k, d]));
+  assert.deepEqual(states(mapTiles(new Map(), new Map(), untold, {})), ['pack 3/0/0:completed', 'unit 6/1/2:completed', 'unit 6/2/2:completed', 'unit 6/4/4:completed']);
   const macOf = (w) => w.split(' #')[0];
-  assert.deepEqual(keys(mapTiles(running, queued, done, { member: 'B' }, { macOf, pubAt: 200 })), { running: ['slope 6/1/3'], queued: ['unit 6/3/3'], finished: [], published: ['pack 3/0/0'] });
+  assert.deepEqual(keys(mapTiles(running, queued, done, { member: 'B' }, { macOf })), { running: ['slope 6/1/3'], queued: ['unit 6/3/3'], finished: [], published: ['pack 3/0/0'] });
   // (A solo: its steps alone, its published tiles apart whatever the states shown.)
-  const solo = mapTiles(running, queued, done, { tiles: { published: false } }, { pubAt: 200, solo: ['unit'] });
+  const solo = mapTiles(running, queued, done, { tiles: { published: false } }, { solo: ['unit'] });
   assert.deepEqual(keys(solo), { running: ['unit 6/1/1', 'unit 6/1/2'], queued: ['unit 6/2/2', 'unit 6/3/3'], finished: [], published: ['unit 6/4/4'] });
-  assert.deepEqual(keys(mapTiles(running, queued, done, {}, { pubAt: 200, solo: ['pack'] })), { running: [], queued: [], finished: [], published: ['pack 3/0/0'] });
+  assert.deepEqual(keys(mapTiles(running, queued, done, {}, { solo: ['pack'] })), { running: [], queued: [], finished: [], published: ['pack 3/0/0'] });
   // (Tile levels, by the packs' zooms: hi off hides every z6 tile, lo off every z3.)
-  assert.deepEqual(keys(mapTiles(running, queued, done, { offLevels: ['hi'] }, { pubAt: 200 })), { running: [], queued: [], finished: [], published: ['pack 3/0/0'] });
+  assert.deepEqual(keys(mapTiles(running, queued, done, { offLevels: ['hi'] })), { running: [], queued: [], finished: [], published: ['pack 3/0/0'] });
   assert.deepEqual(['0/0/0', '3/1/1', '6/1/1', '10/1/1', 'terrain-deep 10/5/5', '8/1/1'].map(levelOf), ['root', 'lo', 'hi', 'deep', 'deep', 'z8']);
   // (A root step's worldwide target is the root tile; others' as they are.)
   // (A view saved before #858: its levels off read under their new name, which wins once written.)

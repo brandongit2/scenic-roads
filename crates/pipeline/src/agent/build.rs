@@ -58,6 +58,28 @@ pub const PACK_V: u32 = 5;
 /// bumps both. (2: task #862's, as pack's 4. 3: task #853's, as pack's 5.)
 pub const LO_V: u32 = 3;
 
+/// The map tiles' layers pack(T) and lo draw, in the order codecs::hipack's tilings give them: the
+/// roads' and the rails'.
+pub const MAP_TILE_LAYERS: [&str; 2] = ["roads", "rails"];
+
+/// Z6 tile `t`'s hidata (its own ways' data, pack(T)'s).
+pub fn hidata_logical(t: TileId) -> String {
+    format!("hidata/{}", t.dash())
+}
+
+/// The files a pack(T) job saves for z6 tile `t`, each written or dropped as the tile has ways: its
+/// hidata and its map tiles' hi packs (steps::output_names; prune's "pack" targets).
+pub fn pack_files(t: TileId) -> Vec<String> {
+    let hi = MAP_TILE_LAYERS.iter().map(|ly| terrain::layers::hi_logical(ly, t.x, t.y));
+    std::iter::once(hidata_logical(t)).chain(hi).collect()
+}
+
+/// The files a lo job saves for z3 tile `q`, each written or dropped as the tile has ways: its map
+/// tiles' lo packs (steps::output_names; prune's "lo" targets).
+pub fn lo_files(q: TileId) -> Vec<String> {
+    MAP_TILE_LAYERS.iter().map(|ly| terrain::layers::lo_logical(ly, q.x, q.y)).collect()
+}
+
 /// The outlines step's version (inputs::osmpass::make_outlines, buildstore::outlines::assemble): bumped
 /// with any change to what the assembly makes, so the pass's outlines are made again then, not at
 /// the next pass. 1: assembled inside the OSM pass. 2: #199's (countries osmium's export leaves
@@ -2677,11 +2699,7 @@ fn plan_in(x: &KeyCtx, done: &Keys, updates: Publish) -> Planned {
         })
     };
     let tiles_unmerged = |i: &usize| {
-        tiles_of(*i).iter().any(|&(x, y)| {
-            ["hidata/", "layers/roads/hi/", "layers/rails/hi/"]
-                .iter()
-                .any(|p| done.handed.contains(&format!("{p}6-{x}-{y}")))
-        })
+        tiles_of(*i).iter().any(|&(x, y)| pack_files(TileId { z: 6, x, y }).iter().any(|l| done.handed.contains(l)))
     };
     let tiles_stale = |i: &usize| tiles_of(*i).iter().any(|(x, y)| stale_tiles.contains(format!("6/{x}/{y}").as_str()));
     // Why a region done isn't recorded built yet (None: it is).
@@ -3394,25 +3412,23 @@ fn prune_units(
 /// pack(T)'s and lo's targets with their keys (`pack_lo_targets`), worked out once per plan.
 type PackLo = (Vec<(String, String)>, Vec<(String, String)>);
 
-/// Map tiles no z6 tile's ways reach any more: pack(T)'s outputs (hidata, road and rail hi packs) of
-/// tiles that aren't pack targets (`pl`, `pack_lo_targets`), and lo packs of z3 tiles that aren't
-/// lo targets, as prune targets ("pack 6/x/y", "lo 3/x/y").
+/// Map tiles no z6 tile's ways reach any more: pack(T)'s outputs (`pack_files`) of tiles that
+/// aren't pack targets (`pl`, `pack_lo_targets`), and lo's (`lo_files`) of z3 tiles that aren't lo
+/// targets, as prune targets ("pack 6/x/y", "lo 3/x/y").
 fn prune_tiles(m: &BTreeMap<String, String>, pl: &PackLo) -> Option<Work> {
     let (packs, lo) = pl;
-    let packs: BTreeSet<String> = packs.iter().map(|(t, _)| t.replace('/', "-")).collect();
-    let lo: BTreeSet<String> = lo.into_iter().map(|(t, _)| t.replace('/', "-")).collect();
+    let packs: HashSet<TileId> = packs.iter().filter_map(|(t, _)| TileId::parse(t)).collect();
+    let lo: HashSet<TileId> = lo.iter().filter_map(|(t, _)| TileId::parse(t)).collect();
     let mut t: BTreeSet<String> = BTreeSet::new();
     for l in m.keys() {
-        let hi = l
-            .strip_prefix("hidata/")
-            .or_else(|| l.strip_prefix("layers/roads/hi/"))
-            .or_else(|| l.strip_prefix("layers/rails/hi/"));
-        if let Some(k) = hi.filter(|k| !packs.contains(*k)) {
-            t.insert(format!("pack {}", k.replace('-', "/")));
-        }
-        let q = l.strip_prefix("layers/roads/lo/").or_else(|| l.strip_prefix("layers/rails/lo/"));
-        if let Some(k) = q.filter(|k| !lo.contains(*k)) {
-            t.insert(format!("lo {}", k.replace('-', "/")));
+        let Some(u) = l.rsplit_once('/').and_then(|(_, d)| TileId::parse(d)) else { continue };
+        let (kind, targets, files): (&str, &HashSet<TileId>, fn(TileId) -> Vec<String>) = match u.z {
+            6 => ("pack", &packs, pack_files),
+            3 => ("lo", &lo, lo_files),
+            _ => continue,
+        };
+        if !targets.contains(&u) && files(u).contains(l) {
+            t.insert(format!("{kind} {}", u.slash()));
         }
     }
     (!t.is_empty()).then(|| Work { step: "prune".into(), targets: t.into_iter().map(|x| (x, String::new())).collect() })

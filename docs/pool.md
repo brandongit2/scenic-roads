@@ -1948,8 +1948,10 @@ to each member (`mail.json`); a recipient's read marks are in its own folder, so
   accepts it. Handed with the forecast under one lock, so its `at` is the swarm forecast's; the
   coordinator keeps the last and the one before. Asked once a forecast.
   `POST /api/built` (no key) answers the map's finished tiles: every tile target the build's keys
-  record, by step, `empty` (targets whose files the manifest doesn't name), `dropped`, and
-  `published` and `catalogue` once the agent's view of the map has read the map's log.
+  record, by step, `empty` (targets whose files the manifest doesn't name), `dropped`, `no_map`
+  (the steps that publish nothing: `Plan::publishes`, a step's kind not `Pack`), and `published`
+  (the targets the map has as built: each of their outputs' names with the manifest's file) and
+  `catalogue` once the agent's view of the map has read the map's log.
   `POST /api/catalogs` (no key; `agent::cataloguesview`) answers the map's age controls: each batch
   of the map's log (docs/formats.md, The map and its log) with the tiles it changed and dropped, and
   with `steps` each tile grouped by its step's newest publish. The agent follows the log on a

@@ -306,37 +306,39 @@ export function runningTiles(runs, eachS, now) {
 // keys record as built (`built`, `/api/built`'s steps: {step: [z/x/y]}, crate::agent::builtview),
 // whenever it was, and those jobs finished well at or after `from` (not merged into the keys yet);
 // the time and worker of the last of the history's ends held for it (a lead's "end", a worker's
-// "done"), at any time; a recorded tile with none held, null for both, and `before`: `heldFrom`,
-// the oldest event the page holds (its end, not held, came before it). A recorded tile that made
+// "done"), at any time; a recorded tile with none held, null for both. A recorded tile that made
 // nothing to publish (`empty`, `/api/built`'s: {step: [index into its steps list]}, #839: a deep
 // tile with no fine data there) has `none`, kept when an end held is taken for it.
 // Which are published (#866): `published` (`/api/built`'s: {step: [index]}, the targets the latest
-// catalogue still names an output of, for every step whose files are told by name) gives a told
-// step's recorded tiles `pub` (true or false, kept when an end is taken). An end for a tile whose
+// catalogue has as built, for every step whose files are told by name) gives a told step's
+// recorded tiles `pub` (true or false), kept when an end by the keys' read (`readAt`) is taken; an
+// end after it is a build the read didn't count, not published yet. An end for a tile whose
 // record is a drop's (`dropped`, /api/built's {step: [z/x/y]}: its none key, left out of `built`),
-// ended by when the keys were read (`readAt`), is the drop run's: not a tile, left out (Alaska's deep
-// drops, 29 Oct, had been drawn as published from their job ends).
-export function finishedTiles(ends, from, built = {}, heldFrom = null, empty = {}, { published = null, dropped = null, readAt = 0 } = {}) {
+// ended by `readAt`, is the drop run's: not a tile, left out (Alaska's deep drops, 29 Oct, had been
+// drawn as published from their job ends). The steps that publish nothing (`noMap`, /api/built's
+// `no_map`: a derive or fetch step's work files, #1602) have no finished tiles.
+export function finishedTiles(ends, from, built = {}, empty = {}, { published = null, dropped = null, readAt = 0, noMap = [] } = {}) {
   const gone = new Set(Object.entries(dropped || {}).flatMap(([s, ts]) => ts.map((t) => `${s} ${t}`)));
   const out = new Map();
   for (const [step, tiles] of Object.entries(built || {})) {
+    if (noMap.includes(step)) continue;
     const none = new Set(empty?.[step] || []);
     const on = published?.[step] ? new Set(published[step]) : null;
     tiles.forEach((t, i) => {
       if (!tileOf(t)) return;
-      const d = none.has(i) ? { t: null, before: heldFrom, step, worker: null, none: true } : { t: null, before: heldFrom, step, worker: null };
+      const d = none.has(i) ? { t: null, step, worker: null, none: true } : { t: null, step, worker: null };
       if (on) d.pub = on.has(i);
       out.set(`${step} ${t}`, d);
     });
   }
   for (const e of ends || []) {
-    if ((e.kind !== "end" && e.kind !== "done") || e.ok === false) continue;
+    if ((e.kind !== "end" && e.kind !== "done") || e.ok === false || noMap.includes(e.step)) continue;
     for (const t of mapTargets(e.step, e.targets)) {
       const k = `${e.step} ${t}`, had = out.get(k);
       if (!had && e.t <= readAt && gone.has(k)) continue;
       if (tileOf(t) && (e.t >= from || had) && !(had?.t > e.t)) {
         const d = had?.none ? { t: e.t, step: e.step, worker: e.worker, none: true } : { t: e.t, step: e.step, worker: e.worker };
-        if (had && "pub" in had) d.pub = had.pub;
+        if (had && "pub" in had) d.pub = had.pub && e.t <= readAt;
         out.set(k, d);
       }
     }
@@ -368,22 +370,15 @@ export function queuedTiles(a) {
 
 // A map tile's state (#627, #685): "queued" (to build: the forecast's, or a running job's tile
 // not begun), "progress" (under way), "completed" (its job's work on it done, or finished, and not
-// in a catalogue yet: a finish after the last catalogue's time `pubAt`), "published" (finished
-// by `pubAt`: in the app; a recorded tile whose end isn't held, `t` null, finished before the
-// oldest event held, `before`: published when that's by `pubAt`, else completed, as it can't be
-// told) or "empty" (built, nothing to publish: its job made no file to publish, `none`, #839;
-// told before the catalogue's time, as no catalogue will ever name it). A tile the latest catalogue
-// doesn't name an output of (`pub` false, #866) is never "published", whatever its time: completed.
+// on the map as built yet), "published" (the latest catalogue has it as built, `pub`, #866: in the
+// app) or "empty" (built, nothing to publish: its job made no file to publish, `none`, #839; no
+// catalogue will ever name it). A finished tile is published only by the catalogue's word: one
+// before the catalogues are read, or ended after the keys were read, is completed.
 export const TILE_STATES = ["queued", "progress", "completed", "published", "empty"];
 // The states the map hides until toggled on in the legend (`f.tiles[state] === true`).
 export const HIDDEN_STATES = ["empty"];
 export const runningState = (r) => (r.frac >= 1 ? "completed" : r.frac > 0 || r.current ? "progress" : "queued");
-export const finishedState = (d, pubAt) => {
-  if (d.none) return "empty";
-  if (d.pub === false) return "completed";
-  const by = d.t ?? d.before;
-  return pubAt != null && by != null && by <= pubAt ? "published" : "completed";
-};
+export const finishedState = (d) => (d.none ? "empty" : d.pub ? "published" : "completed");
 
 // The world map's tiles (#615, #627, #685): `running`, `queued` and `done` (runningTiles',
 // queuedTiles', finishedTiles') as the map's view keeps them, each given its `state`; a tile in
@@ -394,7 +389,7 @@ export const finishedState = (d, pubAt) => {
 // published tiles are apart in `published` (drawn only for a solo, #833), whatever `f.tiles` says;
 // those built with nothing for the map ("empty") are finished ones, shown only when toggled on
 // (HIDDEN_STATES). Returns {running, queued, finished, published}, new Maps.
-export function mapTiles(running, queued, done, f, { pubAt = null, macOf = (w) => w, solo = null } = {}) {
+export function mapTiles(running, queued, done, f, { macOf = (w) => w, solo = null } = {}) {
   const shown = (st) => (HIDDEN_STATES.includes(st) ? f.tiles?.[st] === true : f.tiles?.[st] !== false);
   const keep = (key, step, who) => (!solo || solo.includes(step)) && !f.offLevels?.includes(levelOf(key)) && (!f.member || (who != null && macOf(who) === f.member));
   const out = { running: new Map(), queued: new Map(), finished: new Map(), published: new Map() };
@@ -407,7 +402,7 @@ export function mapTiles(running, queued, done, f, { pubAt = null, macOf = (w) =
     out.queued.set(k, done.has(k) ? { ...q, state: "queued", built: true } : { ...q, state: "queued" });
   }
   for (const [k, t] of done) {
-    const state = finishedState(t, pubAt);
+    const state = finishedState(t);
     if (running.has(k) || queued.has(k) || !keep(k, t.step, t.worker)) continue;
     if (state === "published") out.published.set(k, { ...t, state });
     else if (shown(state)) out.finished.set(k, { ...t, state });
@@ -419,8 +414,10 @@ export function mapTiles(running, queued, done, f, { pubAt = null, macOf = (w) =
 // step's output there, `at(tile, step)` (catalogues.js stepPublishedAt: {t, n, first, own}), or
 // null (never, as far as the catalogues kept tell). By the step's own outputs (`own`, #994): a
 // catalogue names a new file of them only once its job wrote it, so that's its output published,
-// record or not. For a step whose files aren't told by name, its tile's catalogue (any step's files
-// there): counted only when the keys record it built (`q.built`), never for a tile not built yet.
+// record or not. For a step whose files the catalogues' times don't tell by name (a root step's,
+// its one tile at z0), its tile's catalogue (any step's files there): counted only when the keys
+// record it built (`q.built`), never for a tile not built yet nor for a step that publishes
+// nothing (no finished tiles, so never `built`).
 export function publishedBefore(key, q, at) {
   const tile = tileOf(key);
   const p = tile && at(tile, q.step);

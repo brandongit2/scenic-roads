@@ -49,6 +49,9 @@ impl Plan for ThePlan {
     fn fetches(&self, step: &str) -> bool {
         steps::row(step).is_some_and(|r| r.kind == Kind::Fetch)
     }
+    fn publishes(&self, step: &str) -> bool {
+        steps::row(step).is_some_and(|r| r.kind == Kind::Pack)
+    }
     fn cost_version(&self, step: &str) -> u32 {
         steps::cost_version(step)
     }

@@ -2093,18 +2093,20 @@ pub fn saves(step: &str, target: &str, l: &str) -> bool {
     }
 }
 
-/// Whether manifest `m` names a published file (under `layers/` or `base/`) a job of `step` saves
-/// for tile `target` (`saves`' files of it, looked up by name): false for a target recorded built
-/// that made nothing to publish (a deep tile with no fine data there: terrain::terrain_deep,
-/// `PRESENCE`; task #839). None for a step whose files aren't told by name here (a worldwide or
-/// root step's, a work step's, a z3 tile's whole run of the scheme before z6 tiles).
+/// Whether manifest `m` names a published file a job of `step` saves for tile `target`
+/// (`output_names`): false for a target recorded built that made nothing to publish (a deep tile
+/// with no fine data there: terrain::terrain_deep, `PRESENCE`, task #839; a map tile no way
+/// reaches). None for a step whose files aren't told by name here (a worldwide step's, a work
+/// step's, a z3 tile's whole run of the scheme before z6 tiles).
 pub fn output_named(step: &str, target: &str, m: &std::collections::BTreeMap<String, String>) -> Option<bool> {
     Some(output_names(step, target)?.iter().any(|l| m.contains_key(l)))
 }
 
-/// The published files' names (under `layers/` or `base/`) a job of `step` saves for tile `target`,
-/// any of which names its output (`output_named`; the build page's map asks the latest catalogue,
-/// agentcore::agent::builtview, task #866). None for a step whose files aren't told by name here.
+/// The published files' names (under `layers/`, `base/` or `hidata/`) a job of `step` saves for
+/// tile `target` (a root step's: the root tile, "0/0/0"), any of which names its output
+/// (`output_named`; the build page's map asks the latest catalogue, agentcore::agent::builtview,
+/// task #866). Every step making what the map serves (its kind `Pack`) whose targets are tiles
+/// tells them (task #1602). None for a step whose files aren't told by name here.
 pub fn output_names(step: &str, target: &str) -> Option<Vec<String>> {
     let t = TileId::parse(target)?;
     let dash = target.replace('/', "-");
@@ -2130,6 +2132,14 @@ pub fn output_names(step: &str, target: &str) -> Option<Vec<String>> {
         ("depth-lo", 3) => DEPTH_LAYERS.iter().map(|ly| terrain::depth::build::lo_logical(ly, t.x, t.y)).collect(),
         ("bldtiles", 6) => vec![bld::bld::pack_logical(t.x, t.y), bld::bld::field::hi_logical(t.x, t.y)],
         ("bldfield-lo", 3) => vec![bld::bld::field::lo_logical(t.x, t.y)],
+        ("pack", 6) => super::build::pack_files(t),
+        ("lo", 3) => super::build::lo_files(t),
+        // (The roots, recorded as the root tile (agentcore::agent::builtview::tiles_of): the packs
+        // terrain::terrain_pack::build_root, terrain::slope_pack::build_root and
+        // terrain::depth::build::build_root write.)
+        ("terrain-root", 0) => vec![terrain::layers::root_logical("terrain")],
+        ("slope-root", 0) => vec![terrain::layers::root_logical("slope")],
+        ("depth-root", 0) => DEPTH_LAYERS.iter().map(|ly| terrain::layers::root_logical(ly)).collect(),
         _ => return None,
     };
     Some(names)
@@ -3058,6 +3068,72 @@ mod tests {
         }
         assert_eq!(output_named("pois", "6/3/4", &BTreeMap::new()), None, "a work step's: not told");
         assert_eq!(output_named("terrain-hi", "3/3/4", &BTreeMap::new()), None, "a z3 whole run: not told");
+    }
+
+    /// Task #1602: every step making what the map serves (its kind `Pack`) whose targets the build
+    /// page draws as tiles (agentcore::agent::builtview::tiles_of: a z3, z6 or z10 tile's, a root
+    /// as the root tile) tells its files by name, so the latest catalogue says whether each is
+    /// published. Pack's, lo's and the roots' are the files their jobs save (build::pack_files and
+    /// build::lo_files, which the jobs write and drop by; the roots' packs): each one the step's
+    /// write-set takes, and every served file of that tile the write-set takes among them.
+    #[test]
+    fn every_map_steps_tiles_tell_their_files() {
+        use agentcore::pool::records::Keys;
+        let mut k = Keys::default();
+        for r in TABLE.iter().filter(|r| r.kind == Kind::Pack) {
+            let t = match r.scope {
+                Z3 => "3/3/4",
+                Z6 => "6/3/4",
+                Z10 => "10/3/4",
+                World => r.name,
+                Polar | Input | Scope::Task => continue,
+            };
+            k.record(r.name, &[(t.to_string(), "k".into())]);
+        }
+        let tiles = agentcore::agent::builtview::tiles_of(super::super::theplan::the_plan(), &k);
+        for root in ["terrain-root", "slope-root", "depth-root"] {
+            assert_eq!(tiles.get(root).map(Vec::as_slice), Some(&["0/0/0".to_string()][..]), "{root}: {tiles:?}");
+        }
+        for (step, ts) in &tiles {
+            for t in ts {
+                let names = output_names(step, t).unwrap_or_else(|| panic!("{step} {t}: its files told by name"));
+                assert!(!names.is_empty(), "{step} {t}");
+            }
+        }
+        // (Every served file of a tile, among the shapes the steps write: each layer's packs at
+        // each scope, and the z6 tiles' data.)
+        let mut layers: Vec<&str> = vec!["roads", "rails", "terrain", "slope", "buildings", "buildings-field"];
+        layers.extend(DEPTH_LAYERS);
+        layers.extend(trees::treepacks::LAYERS);
+        let served = |dash: &str| -> Vec<String> {
+            let mut c: Vec<String> = ["root", "lo", "hi", "deep"]
+                .iter()
+                .flat_map(|sc| layers.iter().map(move |ly| format!("layers/{ly}/{sc}/{dash}")))
+                .collect();
+            c.extend(["hidata", "base", "markdata", "ovdata"].map(|p| format!("{p}/{dash}")));
+            c
+        };
+        for (step, t, want) in [
+            ("pack", "6/3/4", &["hidata/6-3-4", "layers/roads/hi/6-3-4", "layers/rails/hi/6-3-4"][..]),
+            ("lo", "3/3/4", &["layers/roads/lo/3-3-4", "layers/rails/lo/3-3-4"]),
+            ("terrain-root", "0/0/0", &["layers/terrain/root/0-0-0"]),
+            ("slope-root", "0/0/0", &["layers/slope/root/0-0-0"]),
+            (
+                "depth-root",
+                "0/0/0",
+                &["layers/depth/root/0-0-0", "layers/depth-class/root/0-0-0", "layers/depth-shade/root/0-0-0"],
+            ),
+        ] {
+            let names = output_names(step, t).unwrap();
+            assert_eq!(names, want, "{step} {t}");
+            let w = row(step).unwrap().writes;
+            for n in &names {
+                assert!(w(n, false), "{step} {t}: {n} its write-set's");
+            }
+            for c in served(&t.replace('/', "-")).iter().filter(|c| w(c, false)) {
+                assert!(names.contains(c), "{step} {t}: {c} written, not told");
+            }
+        }
     }
 
     #[test]

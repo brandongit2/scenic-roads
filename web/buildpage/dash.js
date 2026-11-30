@@ -461,10 +461,12 @@ function askToCome(m) {
 // each Mac's agent reading the NAS's), asked each `BUILT_EVERY_MS` while the map is drawn; again
 // after `BUILT_SOON_MS` while the agent hasn't read them yet (its first answer after a start, `at`
 // 0, empty: its read begins with that ask), so the map isn't a minute without them (#833 review: a
-// first view drew every queued tile as never built).
-// With them, those that made nothing to publish (`empty`: {step: [index into its list]}, #839), and
-// those the latest catalogue publishes (`published`, the same, and its number `catalogue`, #866).
-const built = { steps: {}, empty: {}, dropped: null, published: null, catalogue: null, at: 0, asked: 0, asking: false, soon: false };
+// first view drew every queued tile as never built), or hasn't read the catalogues yet (no
+// `catalogue`: no finished tile is published until it has).
+// With them, those that made nothing to publish (`empty`: {step: [index into its list]}, #839),
+// those the latest catalogue publishes (`published`, the same, and its number `catalogue`, #866)
+// and the steps that publish nothing (`no_map`, #1602: their finished tiles not drawn).
+const built = { steps: {}, empty: {}, dropped: null, published: null, catalogue: null, noMap: [], at: 0, asked: 0, asking: false, soon: false };
 const BUILT_EVERY_MS = 60000, BUILT_SOON_MS = 3000;
 function askBuilt() {
   if (built.asking || Date.now() - built.asked < (built.soon ? BUILT_SOON_MS : BUILT_EVERY_MS)) return;
@@ -472,10 +474,10 @@ function askBuilt() {
   ctx.call("/api/built", {}).catch(() => [0, null])
     .then(([code, v]) => {
       built.asking = false;
-      built.soon = !(code === 200 && v?.at);
+      built.soon = !(code === 200 && v?.at && v.catalogue != null);
       if (built.soon) setTimeout(render, BUILT_SOON_MS);
       if (code === 200 && v?.steps && v.at && (v.at !== built.at || (v.catalogue ?? null) !== built.catalogue)) {
-        Object.assign(built, { steps: v.steps, empty: v.empty || {}, dropped: v.dropped || null, published: v.published || null, catalogue: v.catalogue ?? null, at: v.at });
+        Object.assign(built, { steps: v.steps, empty: v.empty || {}, dropped: v.dropped || null, published: v.published || null, catalogue: v.catalogue ?? null, noMap: v.no_map || [], at: v.at });
         render();
       }
     });
@@ -500,19 +502,14 @@ function mapData(m) {
   // (A job and its lease are one run: named once.)
   const world = [...new Map(runs.filter((r) => !r.targets.some((t) => tileOf(t))).map((r) => [`${r.step} ${r.mac}`, r])).values()];
   const hosts = m.macs.map((x) => x.name);
-  // (In the last catalogue: what finished by its job's start, when it took what was done; the
-  // record's time is its end.)
-  const catAt = lastCatalogue(m)?.at ?? null;
-  const catJob = catAt == null ? null : (m.a.recent || []).find((d) => /^catalog/.test(stepOf(d.id)) && d.ok && Math.abs(d.ended - catAt) <= 5);
-  const pubAt = catJob?.secs != null ? catAt - catJob.secs : catAt;
   const hostsKey = hosts.join("\n");
   const macOf = (w) => macSlot(w, hosts).host;
   // (The queue and the finished tiles, thousands, kept while their inputs are; the running tiles,
   // a few, made each time and kept as the last ones while they say the same.)
   const running = steadyRunning(runningTiles(runs, m.fc?.each_s, m.now));
   const queued = keepQueued([toCome.ans], () => queuedTiles(toCome.ans));
-  const ends = endsHeld(), held = heldFrom();
-  const done = keepDone(ends, from, [built.steps, built.empty, built.dropped, built.published, held], () => finishedTiles(ends, from, built.steps, held, built.empty, { published: built.published, dropped: built.dropped, readAt: built.at }));
+  const ends = endsHeld();
+  const done = keepDone(ends, from, [built.steps, built.empty, built.dropped, built.published, built.noMap], () => finishedTiles(ends, from, built.steps, built.empty, { published: built.published, dropped: built.dropped, readAt: built.at, noMap: built.noMap }));
   const runKeys = [...running.keys()].join("\n");
   // (A step counts its tiles to build or publish; every state and level its own, the tiles with
   // nothing to publish too, shown or not. The queued and finished tiles' counts kept while those
@@ -526,8 +523,8 @@ function mapData(m) {
     return c;
   };
   const counted = (fl, keep) => {
-    const rest = keep([runKeys, queued, done, pubAt, hostsKey, fl.member], () => { const t = mapTiles(running, queued, done, { ...fl, tiles: { empty: true } }, { pubAt, macOf }); return count([t.queued, t.finished, t.published]); });
-    return count([mapTiles(running, NONE, NONE, fl, { pubAt, macOf }).running], structuredClone(rest));
+    const rest = keep([runKeys, queued, done, hostsKey, fl.member], () => { const t = mapTiles(running, queued, done, { ...fl, tiles: { empty: true } }, { macOf }); return count([t.queued, t.finished, t.published]); });
+    return count([mapTiles(running, NONE, NONE, fl, { macOf }).running], structuredClone(rest));
   };
   const whole = counted({}, keepWhole);
   const counts = f.member ? counted({ member: f.member }, keepCounts) : whole;
@@ -536,7 +533,7 @@ function mapData(m) {
   const regs = keepRegs([drawn.byId, states], () => Object.values(drawn.byId).map((r) => ({ ...r, state: regionState(fcRegs[r.id]) })));
   const rows = regionRows(m);
   regionCards(rows);
-  return (lastMd = { m, regs, rows, world, running, runKeys, queued, done, pubAt, macOf, hostsKey, whole, counts, groups: mapSteps(counts.step) });
+  return (lastMd = { m, regs, rows, world, running, runKeys, queued, done, macOf, hostsKey, whole, counts, groups: mapSteps(counts.step) });
 }
 // (No tiles.)
 const NONE = new Map();
@@ -586,8 +583,8 @@ function mapView(md) {
   const f = mapFilters(), age = ages.view();
   const solo = soloSteps(hoverSolo || f.solo, md.groups);
   const fl = { tiles: f.tiles, member: f.member, offLevels: f.offLevels };
-  const opts = { pubAt: md.pubAt, macOf: md.macOf, solo };
-  const rest = keepView([md.runKeys, md.queued, md.done, md.pubAt, md.hostsKey, JSON.stringify([fl, solo])], () => mapTiles(md.running, md.queued, md.done, fl, opts));
+  const opts = { macOf: md.macOf, solo };
+  const rest = keepView([md.runKeys, md.queued, md.done, md.hostsKey, JSON.stringify([fl, solo])], () => mapTiles(md.running, md.queued, md.done, fl, opts));
   const running = mapTiles(md.running, NONE, NONE, fl, opts).running;
   // (A solo's published tiles and queued ones published before painted by when: none without one.)
   const painted = !solo ? NONE : keepPaint([rest.published, rest.queued, age.from, age.to, age.hide, age.stamp], () => {
@@ -1101,10 +1098,8 @@ const past = { ends: [], epoch: undefined, first: null, asking: false };
 // `after`): those read back, then the page's own events.
 const isHeld = (e) => e.kind === "end" || e.kind === "done" || e.kind === "fail" || e.kind === "start" || e.after?.length > 0;
 // (Kept while neither is read again.)
-const keepEnds = keeper(), keepHeldFrom = keeper();
+const keepEnds = keeper();
 const endsHeld = () => keepEnds([past.ends, events], () => past.ends.concat(events.filter(isHeld)));
-// The oldest event the page holds (its past window's or the live poll's), null: none.
-const heldFrom = () => keepHeldFrom([past.ends, events], () => { let t = events[0]?.t ?? null; for (const e of past.ends) if (t == null || e.t < t) t = e.t; return t; });
 async function loadPast(sw) {
   if (past.epoch !== sw.epoch) Object.assign(past, { ends: [], epoch: sw.epoch, first: null });
   if (past.asking || !events.length) return;

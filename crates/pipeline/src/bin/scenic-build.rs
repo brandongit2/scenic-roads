@@ -1765,14 +1765,7 @@ fn pack(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>
         reads.note();
         if in_t.is_empty() {
             // No ways here (any more): what an earlier build made for the tile goes.
-            drop_entries(
-                out,
-                &[
-                    format!("hidata/{}", t.dash()),
-                    format!("layers/roads/hi/{}", t.dash()),
-                    format!("layers/rails/hi/{}", t.dash()),
-                ],
-            )?;
+            drop_entries(out, &pipeline::agent::build::pack_files(*t))?;
             note_cost("pack", &t.slash(), c);
             jobrt::control::done("pack", &t.slash());
             continue;
@@ -1786,14 +1779,14 @@ fn pack(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>
         // (Its packs' uploads put off: they go on beside its hidata's making and the next tile's
         // work, and it's noted done once they've landed.)
         let p = phase("writing road and rail packs");
-        for (layer, enc) in [("roads", &roads), ("rails", &rails)] {
+        for (layer, enc) in pipeline::agent::build::MAP_TILE_LAYERS.into_iter().zip([&roads, &rails]) {
             let mut it = enc.iter().map(|e| {
                 let (z, x, y) = roadcore::archive::tile_zxy(e.key);
                 (z, x, y, e.gz.clone(), e.raw_len as u32)
             });
             match layers::write_pack_local(out, layer, "rt7", true, "hi", (6, t.x, t.y), &mut it)? {
                 Some(lp) => out.put_file_later(&lp.logical, "pack", &lp.local)?,
-                None => drop_entries(out, &[format!("layers/{layer}/hi/{}", t.dash())])?,
+                None => drop_entries(out, &[layers::hi_logical(layer, t.x, t.y)])?,
             }
         }
         drop(p);
@@ -1806,7 +1799,7 @@ fn pack(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>
         let p = phase("writing hidata");
         put_sect_later(
             out,
-            &format!("hidata/{}", t.dash()),
+            &pipeline::agent::build::hidata_logical(*t),
             serde_json::json!({"fmt": 1, "tile": t.slash(), "here": hd.here.len(), "parts": hd.parts.len(), "lsum": roadcore::lsum::LSUM_V}),
             &[
                 ("here", b(&hd.here)),
@@ -1881,7 +1874,7 @@ fn lo(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>, 
         buildstore::costin::set("ways", ways);
         reads.note();
         if ways == 0 {
-            drop_entries(out, &[format!("layers/roads/lo/{}", q.dash()), format!("layers/rails/lo/{}", q.dash())])?;
+            drop_entries(out, &pipeline::agent::build::lo_files(*q))?;
             note_cost("lo", &q.slash(), c);
             jobrt::control::done("lo", &q.slash());
             continue;
@@ -1903,8 +1896,9 @@ fn lo(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>, 
         // (The packs written as their tiles come, in key order: a zoom at a time, each by column
         // then row, LO_TILES tiles at a time, task #1182; never the z3 tile's ways or pieces at
         // once.)
-        let mut roads = layers::LocalPackWriter::create(out, "roads", "rt7", true, "lo", (3, q.x, q.y))?;
-        let mut rails = layers::LocalPackWriter::create(out, "rails", "rt7", true, "lo", (3, q.x, q.y))?;
+        let [road_layer, rail_layer] = pipeline::agent::build::MAP_TILE_LAYERS;
+        let mut roads = layers::LocalPackWriter::create(out, road_layer, "rt7", true, "lo", (3, q.x, q.y))?;
+        let mut rails = layers::LocalPackWriter::create(out, rail_layer, "rt7", true, "lo", (3, q.x, q.y))?;
         let total: usize = (4..=8u8).map(|z| 1usize << (2 * (z - 3))).sum();
         let (mut drawn, mut road_tiles) = (0usize, 0usize);
         for z in 4..=8u8 {
@@ -1935,12 +1929,12 @@ fn lo(out: &mut Out, cache: &Path, mirror: Option<&Path>, pass: Option<String>, 
         }
         drop(p);
         let p = phase("writing road and rail packs to the NAS");
-        for (layer, w) in [("roads", roads), ("rails", rails)] {
+        for (layer, w) in [(road_layer, roads), (rail_layer, rails)] {
             match w.finish()? {
                 Some(lp) => {
                     out.put_file(&lp.logical, "pack", &lp.local)?;
                 }
-                None => drop_entries(out, &[format!("layers/{layer}/lo/{}", q.dash())])?,
+                None => drop_entries(out, &[layers::lo_logical(layer, q.x, q.y)])?,
             }
         }
         drop(p);
@@ -5165,8 +5159,8 @@ fn prune(out: &mut Out, targets: &[String]) -> Result<usize> {
                 buildstore::asked::target_logical("pois", at),
                 buildstore::asked::target_logical("peaks", at),
             ],
-            "pack" => vec![format!("hidata/{d}"), format!("layers/roads/hi/{d}"), format!("layers/rails/hi/{d}")],
-            "lo" => vec![format!("layers/roads/lo/{d}"), format!("layers/rails/lo/{d}")],
+            "pack" => pipeline::agent::build::pack_files(tile),
+            "lo" => pipeline::agent::build::lo_files(tile),
             "bldprep" => ::bld::bld::prepared_logicals(tile.x, tile.y),
             "bldtiles" => vec![
                 format!("layers/{}/hi/{d}", ::bld::bld::LAYER),
