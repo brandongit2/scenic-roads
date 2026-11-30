@@ -27,7 +27,8 @@
 //! - **Guess first** (z6 tiles and landmark candidates, `GUESS_FIRST`): while the model has at least
 //!   one run and fewer than `MIN_RUNS` of the way its step runs now, the caller's guess scaled by the
 //!   target's extract comes before it, so one dense z6 tile doesn't set every other's need. With
-//!   none, a cold start (below).
+//!   none, or past the most a Mac that runs the step holds for jobs at its best (`Book::mem_within`'s
+//!   room), a cold start (below): a guess is not a measure.
 //! - **Table**: the caller's guess, when nothing of the way its step runs now was measured (a cold
 //!   start: the coordinator packs it by the step's runs of its latest earlier way,
 //!   `Book::older_mem`, else its offered guess; with neither it runs alone, crate::coord::sched).
@@ -870,7 +871,8 @@ impl<'a> Book<'a> {
     /// its place's figure (`near`), says no threads: each grown by its step's model's growth from
     /// its runs' threads to `threads` (`model::Model::mem` on them past it as measured). `guess`:
     /// the caller's first guess (MB); for a step offered by an input measure (`OFFERED_BY`), that
-    /// measure of the target, its memory guess none.
+    /// measure of the target, its memory guess none. A guess first (`From::Guess`) past `room` is a
+    /// cold start (`From::Table`): a figure no run gave never holds its target off every Mac.
     pub fn mem_within(&self, step: &str, target: &str, threads: u32, guess: u64, room: Option<u64>) -> (u64, From) {
         let (guess, offered) = match offered_by(step) {
             Some(m) => (0, Some((m, guess))),
@@ -904,8 +906,7 @@ impl<'a> Book<'a> {
         } else {
             match md.needs.mem(&sizes, threads) {
                 // (Its guess comes first only once its step has a run of the way it runs now: with
-                // none, a cold start (task #1606: unit's way moved, its 20.1 GB guess for 6/18/23
-                // read as a measure past every Mac, the cold-start rules never reached).)
+                // none, a cold start.)
                 _ if few && md.needs.runs > 0 && guess > 0 && GUESS_FIRST.contains(&step) => (guess, From::Guess),
                 Some(p) => (p, From::Model),
                 None => (guess, From::Table),
@@ -915,9 +916,15 @@ impl<'a> Book<'a> {
         // target's own run of another way bounds it below, a heavy target never sized by a few
         // light runs of the new way: bldprep's 10.8 GB against its 173 MB median. A cold start
         // (`Table`) is the coordinator's provisional need's, which reads that run already.)
-        match self.costs.get(&key).filter(|c| few && from != From::Table && !is_drop(c)) {
-            Some(c) => (mb.max(c.peak_mb), from),
-            None => (mb, from),
+        let mb = match self.costs.get(&key).filter(|c| few && from != From::Table && !is_drop(c)) {
+            Some(c) => mb.max(c.peak_mb),
+            None => mb,
+        };
+        // (A guess is not a measure: one past `room` would hold its target off every Mac by a figure
+        // no run of it gave. It is a cold start there, its figure its provisional need's alone.)
+        match from {
+            From::Guess if room.is_some_and(|r| mb > r) => (mb, From::Table),
+            _ => (mb, from),
         }
     }
 
@@ -2003,6 +2010,34 @@ mod tests {
         assert_eq!(b.mem("unit", "6/1/2", 0, 3700), (3700, From::Guess));
         assert_eq!(b.mem("peaks", "6/1/2", 0, 3700).1, From::Table);
         assert_eq!(b.mem("unit", "6/1/2", 0, 0), (14_000, From::Model));
+    }
+
+    /// Task #1606: a guess-first step's guess comes first only while it has from one run to fewer
+    /// than `MIN_RUNS` of the way it runs now: with none, a cold start; with `MIN_RUNS`, its model.
+    /// A guess past the room it's read within is no measure: a cold start.
+    #[test]
+    fn a_guess_first_steps_guess_needs_a_run_and_gives_way_to_its_model() {
+        let v = cost_version("unit");
+        let runs = |n: u64, v: u32| -> BTreeMap<String, Cost> {
+            (1..=n).map(|i| (format!("6/1/{i}"), Cost { v, ..cost(1_000, 600, &[]) })).collect()
+        };
+        let old = runs(MIN_RUNS as u64, v.wrapping_add(1));
+        let b = Book::new(crate::agent::seam::for_tests(), &old);
+        assert_eq!(b.mem("unit", "6/2/1", 0, 3700).1, From::Table, "no run of the way it runs now");
+        let few = runs(MIN_RUNS as u64 - 1, v);
+        let b = Book::new(crate::agent::seam::for_tests(), &few);
+        assert_eq!(b.mem("unit", "6/2/1", 0, 3700), (3700, From::Guess));
+        assert_eq!(b.mem_within("unit", "6/2/1", 0, 3700, Some(4_000)), (3700, From::Guess), "within the room");
+        assert_eq!(b.mem_within("unit", "6/2/1", 0, 3700, Some(3_000)).1, From::Table, "past it: no measure");
+        // (Its own run of another way bounds the guess below; past the room, that too is no measure.)
+        let mut raised = few.clone();
+        raised.insert("6/2/1".to_string(), Cost { v: v.wrapping_add(1), ..cost(5_000, 600, &[]) });
+        let b = Book::new(crate::agent::seam::for_tests(), &raised);
+        assert_eq!(b.mem_within("unit", "6/2/1", 0, 3700, Some(6_000)), (5_000, From::Guess));
+        assert_eq!(b.mem_within("unit", "6/2/1", 0, 3700, Some(4_000)).1, From::Table, "raised past it");
+        let enough = runs(MIN_RUNS as u64, v);
+        let b = Book::new(crate::agent::seam::for_tests(), &enough);
+        assert_eq!(b.mem("unit", "6/2/1", 0, 3700).1, From::Model, "its model's, its guess dropped");
     }
 
     /// Memory per thread is fitted when the runs differ in threads, and adds to a target run on

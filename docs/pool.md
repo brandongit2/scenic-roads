@@ -1178,9 +1178,11 @@ most its nearest measured targets of the step took (rings outward until they hol
 `NEAR_RUNS`, or 8 rings), × 1.1, where that is judged good on the step's own measures (at most 5 %
 predicted under, a median error at most 50 %): what a target holds is its place's, whichever Mac
 runs it. Else, for z6 tiles and landmark candidates while their step has from one to under
-`MIN_RUNS` (10) runs of the way it runs now, their extract-size guess; else **its step's needs**
-(below); else a cold start (with no run of the way it runs now, a z6 tile's guess sizes only its
-provisional need, never a measure that could hold it off every Mac: task #1606).
+`MIN_RUNS` (10) runs of the way it runs now, their extract-size guess, while it is within the most
+a Mac that runs their step holds for jobs at its best (`Sched::step_room`); else **its step's
+needs** (below); else a cold start. A guess is not a measure: with no run of the way it runs now,
+or past that room, the target is a cold start, its guess sizing only its provisional need, so a
+figure no run gave never holds it off every Mac.
 
 **What a step needs** (`needs::model::Model`): what a target needs apart from what its Mac supplied,
 by the size of its input, so a prediction is its needs over a Mac's supply and crowding is an input,
@@ -1355,8 +1357,9 @@ measure, is never granted at nothing to a Mac short of it. That floor sizes the 
 never `peak_of`. Its cores: one thread when its
 step honours its threads (`coord::THREADS_HONOURED`: `slope-hi`, `slope-deep`, `terrain-deep`,
 `bld-fetch`, `pyramids-fill`; its agent grows it from there), else the whole Mac. It goes beside
-other jobs when it fits; one whose provisional need fits no Mac goes alone to a Mac holding no job
-(`Sched::cold_fits`; its floor of another way, if any, within that Mac's room), the memory guard
+other jobs when it fits; one whose provisional need is past the room the asking Mac spares goes
+only to a Mac holding no job, alone (`Sched::cold_fits`; its floor of another way, if any, within
+that Mac's room), the memory guard
 learning its figure; at most one cold start runs on a Mac, one job of the step in the pool at a
 time (so the step is measured before it fans out), and a step never measured in any way runs alone.
 A cold job holding past its provisional need counts at what it holds as soon as the guard samples
