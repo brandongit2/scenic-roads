@@ -94,6 +94,7 @@ const leadAt = () => {
     return null;
   }
 };
+// (No lead.json, or a stale one: this Mac's own port, which on a member answers the page's calls 404.)
 const AGENT = (([host, port]) => ({ host, port: +port }))((arg("--agent", null) ?? leadAt() ?? "127.0.0.1:8090").split(":"));
 const TABS = ["overview", "jobs", "machines", "regions", "nas", "inputs", "activity", "details"];
 

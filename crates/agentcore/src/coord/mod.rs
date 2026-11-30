@@ -7079,7 +7079,7 @@ mod http {
             return if key.is_none() && owners_asks && req.method() == Method::POST {
                 next.run(req).await
             } else {
-                error(StatusCode::FORBIDDEN, "this Mac shows the lead's build page; it coordinates nothing")
+                error(StatusCode::FORBIDDEN, "this Mac answers only the lead's page's calls; it coordinates nothing")
             };
         }
         // A job's: with its key, from this Mac itself.

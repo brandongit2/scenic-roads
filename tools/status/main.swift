@@ -1035,6 +1035,7 @@ func buildPage() -> String {
         .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     if let p = saved?["page"] as? String, !p.isEmpty { return p }
     if let u = (saved?["urls"] as? [String])?.first { return u.hasSuffix("/") ? u : u + "/" }
+    // (No lead.json, or a stale one: this Mac's own port, which on a member answers 404.)
     return "http://127.0.0.1:8090/"
 }
 

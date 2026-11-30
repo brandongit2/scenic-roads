@@ -416,7 +416,7 @@ are a lead's store's first fill alone). Its answers say epoch 0 and its member (
 contact again. Its API is its own: its addresses and jobs' token, its member, its jobs' tasks
 closed and leases lapsed, its pause, placement and the members' brokers (`coord::Brokering` is what
 the run's steps tell, the lead's coordinator or a member's broker). Of the build page its port
-answers only what the lead's page asks of this Mac; the rest goes to the lead (docs/pool.md §10,
+answers only what the lead's page asks of this Mac; the rest is refused, 404 (docs/pool.md §10,
 The build page).
 
 ### 9.4 What a member needs of the lead
