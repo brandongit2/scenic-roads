@@ -21395,6 +21395,10 @@ mod membership_tests {
         assert_eq!((c.secs, c.basis), (446.0 + (2554.0 + 446.0) / 2.0, Basis::Sibling));
         let c = cost_of(&mut a, &["available-terrain"]);
         assert_eq!((c.secs, c.basis), (446.0, Basis::Own));
+        // (What the lead's first slot's jobs of the step took lately comes before the step's mean.)
+        a.mem.step_secs.insert(secs_key(plan, "available"), 77.0);
+        let c = cost_of(&mut a, &["available-buildings"]);
+        assert_eq!((c.secs, c.basis), (77.0, Basis::Here));
     }
 
     /// Task #1393: a held catalogue is the forecast's `catalog-held`, as its job is granted, never

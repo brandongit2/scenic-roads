@@ -342,7 +342,8 @@ from the first (`edit_held`).
   (a shared step's), else what the lead's own jobs of the step took lately, else a first guess
   (`first_secs`). A step the lead runs (its chains', `mine`), whose runs note no cost line, takes
   its target's own last run that ended well the way the step runs now, in any slot or on any member
-  (the history's "end" and "done", `forecast::ended`, task #1514), else what its first slot's jobs
+  (the history's "end" and "done", `forecast::ended`, task #1514; not a member's "done" of only
+  some of its lease's targets, `partial`, nor a run that resumed an earlier one's log), else what its first slot's jobs
   of the step took lately, else the step's mean over its targets' last such runs, else the first
   guess. A job of several targets sums its targets', those not stopped at the step's figure.
   That is the cost table, at the lead's pace. A job the run grants takes, target by target, its needs

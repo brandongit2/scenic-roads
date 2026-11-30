@@ -126,7 +126,8 @@ pub fn sustained(points: &[(u64, f64)], step: u64, now: u64) -> Option<f64> {
 /// itself or of the lead's own jobs of its step, the last three estimates. The order they're tried
 /// in is another: a stopped run's, a run of its own, its step's needs model, then its step's mean
 /// over its other targets', where that has none the lead's jobs of the step, then the guess (a step
-/// only the lead runs is costed by its jobs here, then the guess, never by a mean over targets).
+/// the lead runs, whose runs note no cost line, by the history's runs of it, `ended`: its target's
+/// own, then the lead's jobs of the step, then its step's mean over its targets', then the guess).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
@@ -609,8 +610,12 @@ pub fn step_sums(
 /// pace (`at`: a time and its worker, `at_lead`), each run of the way its step runs now
 /// (`Event::v`) that ended well (an ok "end" or "done" naming its targets, a job of several
 /// targets shared among them alike): each target's last (`last`, by (step, target)), and its
-/// step's mean over its targets' (`mean`). Task #1514: available-buildings' first run counted as
-/// the first guess's 300 s and took 2,320 s, its step's other theme having taken 2,554 s.
+/// step's mean over its targets' (`mean`). Left out, as their time is no measure of the targets
+/// they name: a member's job paused after some of its lease's targets (`Event::partial`: its time
+/// the whole run's), and a run that took up an earlier one's resume log (its job's record in
+/// `records`, `JobFacts::resumed`: its time only the rest's). Task #1514: available-buildings'
+/// first run counted as the first guess's 300 s and took 2,320 s, its step's other theme having
+/// taken 2,554 s.
 #[derive(Debug, Default, PartialEq)]
 pub struct Ended {
     pub last: BTreeMap<(String, String), f64>,
@@ -621,15 +626,21 @@ pub struct Ended {
 pub fn ended(
     the_plan: &dyn crate::agent::seam::Plan,
     events: &[crate::coord::history::Event],
+    records: &crate::needs::Records,
     at: &dyn Fn(f64, Option<&str>) -> f64,
 ) -> Ended {
+    let resumed = |e: &crate::coord::history::Event| {
+        e.job.is_some_and(|j| records.get(&j.to_string()).is_some_and(|f| f.resumed > 0))
+    };
     let mut last: BTreeMap<(String, String), f64> = BTreeMap::new();
     for e in events {
         let (Some(step), Some(secs)) = (e.step.as_deref(), e.secs) else { continue };
         if !matches!(e.kind.as_str(), "end" | "done")
             || e.ok != Some(true)
+            || e.partial
             || e.targets.is_empty()
             || e.v != Some(the_plan.cost_version(step))
+            || resumed(e)
         {
             continue;
         }
@@ -3093,6 +3104,46 @@ mod tests {
             targets: targets.iter().map(|t| t.to_string()).collect(),
             ..crate::coord::history::Event::new(kind)
         }
+    }
+
+    /// Task #1514 review: the history's runs of a step that ended well, the way it runs now: a
+    /// member's "done" and the lead's slots' "end" alike, at the lead's pace (`at`: a member's at
+    /// its own), a job of several targets split among them; each target's last run, and its step's
+    /// mean over those (not over every run). Left out: a member's job paused after some of its
+    /// targets (`partial`), a run that resumed an earlier one's log (its record's `resumed`), one
+    /// not ok, and one of another way.
+    #[test]
+    fn the_history_gives_each_targets_last_run_and_its_steps_mean() {
+        let plan = crate::agent::seam::for_tests();
+        let v = plan.cost_version("available");
+        let ran = |kind: &str, job: u64, worker: &str, targets: &[&str], secs: f64| crate::coord::history::Event {
+            worker: Some(worker.into()),
+            secs: Some(secs),
+            ok: Some(true),
+            v: Some(v),
+            ..stopped(kind, job, "available", targets)
+        };
+        let events = [
+            ran("done", 1, "m1", &["a"], 100.0),
+            ran("end", 2, "lead #2", &["b", "c"], 300.0),
+            ran("end", 3, "lead", &["b"], 50.0),
+            crate::coord::history::Event { partial: true, ..ran("done", 4, "m1", &["d"], 999.0) },
+            ran("end", 5, "lead", &["e"], 777.0),
+            crate::coord::history::Event { ok: Some(false), ..ran("end", 6, "lead", &["f"], 666.0) },
+            crate::coord::history::Event { v: Some(v.wrapping_add(1)), ..ran("end", 7, "lead", &["g"], 555.0) },
+        ];
+        let records: crate::needs::Records = [(
+            jobrt::jobid::JobId { epoch: 1, n: 5 }.to_string(),
+            jobrt::timings::JobFacts { resumed: 3, ..Default::default() },
+        )]
+        .into_iter()
+        .collect();
+        // (m1 at half the lead's pace: its times twice the lead's.)
+        let at = |secs: f64, worker: Option<&str>| if worker == Some("m1") { secs * 2.0 } else { secs };
+        let got = ended(plan, &events, &records, &at);
+        let key = |t: &str| ("available".to_string(), t.to_string());
+        assert_eq!(got.last, [(key("a"), 200.0), (key("b"), 50.0), (key("c"), 150.0)].into_iter().collect());
+        assert_eq!(got.mean, [("available".to_string(), 400.0 / 3.0)].into_iter().collect());
     }
 
     /// `e` as production writes a stopped job's end: not ok, its step's cost version, and its

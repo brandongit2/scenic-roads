@@ -6062,6 +6062,8 @@ fn route(
                         targets: targets.iter().map(|t| t.0.clone()).collect(),
                         secs: Some(secs.round()),
                         ok: Some(!d.failed),
+                        // (Paused after some of its lease's targets: its time is theirs and the rest's.)
+                        partial: !d.failed && !lease_targets.iter().all(|t| targets.contains(t)),
                         failed: if d.failed { d.failed_on.clone() } else { Vec::new() },
                         excused: if d.failed { d.excused.clone() } else { String::new() },
                         ..history::Event::new("done")
@@ -14466,6 +14468,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(w.done(&d).unwrap(), client::Handed::Taken);
+    }
+
+    /// Task #1514 review: a member's job paused after some of its lease's targets, its "done" well
+    /// naming those, is marked `partial` in the history (its time the whole run's: no measure of
+    /// theirs, crate::agent::forecast::ended); one that did all its lease's is not, nor a failed one.
+    #[test]
+    fn a_members_job_done_with_some_of_its_targets_is_partial() {
+        let (_d, c, w, _clock) = every((0, 0));
+        c.set_epoch(1);
+        let w2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
+        let done = |targets: &[&str], did: usize, failed: bool| {
+            let (id, _) = grant_pack(&c, "m2", targets);
+            let did = targets[..did].iter().map(|t| (t.to_string(), "k".into())).collect();
+            let d = Done {
+                lease: id,
+                handoff: Some(Handoff { done: Some(("pack".into(), did)), ..Default::default() }),
+                journaled: true,
+                failed,
+                ..Default::default()
+            };
+            assert_eq!(w2.done(&d).unwrap(), client::Handed::Taken);
+            let e = c.history().iter().rev().find(|e| e.kind == "done").cloned().unwrap();
+            (e.partial, e.ok)
+        };
+        assert_eq!(done(&["6/1/1", "6/1/2"], 1, false), (true, Some(true)), "paused after one of two");
+        assert_eq!(done(&["6/2/1", "6/2/2"], 2, false), (false, Some(true)), "all of them");
+        assert_eq!(done(&["6/3/1", "6/3/2"], 1, true), (false, Some(false)), "failed: no measure anyway");
     }
 
     /// Task #1567 review: a Mac failing one job of a step after another, whatever targets each

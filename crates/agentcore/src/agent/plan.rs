@@ -2632,7 +2632,7 @@ impl Planner {
         // (Each target's time is what is left of its stopped run, `partial`, else its own last run
         // (the history's); the rest at its step's figure: `n` targets counting at least one, its
         // basis the least measured of theirs.)
-        let ran = forecast::ended(self.o.the_plan, &events, &|secs, worker| {
+        let ran = forecast::ended(self.o.the_plan, &events, &records, &|secs, worker| {
             at_lead(&crate::coord::Cost {
                 secs: secs.round() as u64,
                 worker: worker.map(str::to_string),

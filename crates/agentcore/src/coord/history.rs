@@ -76,6 +76,11 @@ pub struct Event {
     /// its "done" (`ok` false) or "fail" (not "stopped: "). Events before task #1447 have none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// On a member's "done" well: its job did only some of its lease's targets (paused after
+    /// them), `targets` those, its `secs` the whole run's, no target's own measure
+    /// (crate::agent::forecast::ended leaves it out; task #1514 review).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     /// Of a failed job's targets, those it failed on (crate::agent's `failed_on`: those it named,
     /// or the one under way as it was killed), held alone against its Mac: on the lead's own
     /// "end" that `held`, a member's "fail" not interrupted, its "done" that failed. None (an
