@@ -1939,6 +1939,10 @@ pub struct Agent {
     ticking: Option<membership::Ticking>,
     pool_skips: u32,
     pool_hung: Option<u64>,
+    /// Whether this process leads with its duties on, as its loop last saw (`round`: the run's gates
+    /// leading and granting, its pool step not taken for hung): what the NAS import goes by
+    /// (crate::agent::nasimport::spawn, holding it weakly).
+    import_leads: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The lead's slots held at `RAMP_START` while the NAS's limits aren't known, and the trouble
     /// its ramp's stretch is in now, if any (`tend_ramp`; not kept: a restart starts it afresh).
     ramp_held: bool,
@@ -2319,6 +2323,7 @@ impl Agent {
             ticking: run.as_ref().map(|r| r.ticking.clone()),
             pool_skips: 0,
             pool_hung: None,
+            import_leads: Default::default(),
             ramp_held: true,
             ramp_trouble: None,
             pool_seen: run.as_ref().map(|r| r.pool_view()),
@@ -2339,17 +2344,14 @@ impl Agent {
             b.set_spans(a.spans.clone());
         }
         // (The NAS's copies of the pool's data brought into the lead's store, once: nasimport; each
-        // run only while this process leads its pool, as its run's gates say; its run held weakly,
-        // so the thread keeps nothing of the agent alive and ends with it.)
+        // run, and its removals, only while this process leads with its duties on, as its loop last
+        // saw (`import_leads`); held weakly, so the thread keeps nothing of the agent alive and
+        // ends with it.)
         if import {
-            let pool = a.pool.as_ref().map(std::sync::Arc::downgrade);
+            let leads = std::sync::Arc::downgrade(&a.import_leads);
             nasimport::spawn(
                 move || view.get().root.clone().map(|r| r.long_retry()),
-                move || {
-                    let p = pool.as_ref()?.upgrade()?;
-                    let leads = membership::lock(&p).gates.leads.is_some();
-                    Some(leads)
-                },
+                move || Some(leads.upgrade()?.load(std::sync::atomic::Ordering::Relaxed)),
                 a.o.home.clone(),
             );
         }
@@ -4788,6 +4790,12 @@ impl Agent {
         // and given back first.
         ended |= self.tend_cancels(root.as_ref(), &mut waiting);
         self.tend_ramp();
+        // (Whether this process leads with its duties on, for the NAS import: as `leading` below
+        // reads it, from what this round saw of the pool, set before anything that may end the
+        // round with an error.)
+        let leads = self.pool_seen.as_ref().is_some_and(|p| p.gates.leads.is_some() && p.gates.duties)
+            && self.pool_hung.is_none();
+        self.import_leads.store(leads, std::sync::atomic::Ordering::Relaxed);
         for k in 0..self.slots.len() {
             ended |= self.tend(k, &c, root.as_ref(), slept)?;
         }

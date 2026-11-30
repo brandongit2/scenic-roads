@@ -108,6 +108,17 @@ pub struct Reading {
     pub cool_until: u64,
 }
 
+/// The brake's first test, the kernel's pressure (1 normal, 2 warning, 4 critical; 0 unknown) at
+/// warning or critical: why, in words; None below. `Reading::brake`'s, and the NAS import's before
+/// each source (crate::agent::nasimport).
+pub fn pressure_brake(pressure: u32) -> Option<String> {
+    match pressure {
+        p if p >= 4 => Some("macOS's memory pressure is critical".into()),
+        p if p >= 2 => Some("macOS's memory pressure is at warning".into()),
+        _ => None,
+    }
+}
+
 impl Reading {
     /// The memory available less the swap grown lately (MB): what was pushed to swap in the window
     /// is memory the Mac didn't have.
@@ -127,10 +138,8 @@ impl Reading {
     /// words; None when it's off.
     pub fn brake(&self) -> Option<String> {
         let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0);
-        match self.pressure {
-            p if p >= 4 => return Some("macOS's memory pressure is critical".into()),
-            p if p >= 2 => return Some("macOS's memory pressure is at warning".into()),
-            _ => {}
+        if let Some(why) = pressure_brake(self.pressure) {
+            return Some(why);
         }
         (self.swap_grown_mb > 0 && self.usable_mb() < self.floor_mb).then(|| {
             format!(

@@ -327,11 +327,14 @@ kept for good. No older day is packed, pruned or kept elsewhere, and nothing of 
   there not twice), reads the store back and finds every line of it there (its size, SHA-256 and
   count kept in `coord/nas-import.json`: docs/formats.md, The NAS's copies' import); only once every file is verified, it removes each by its
   name, then their folders. A run cut short is taken again whole at the next (an hour on, or the
-  next start); one failure keeps every NAS copy. It runs only while the agent leads its pool,
-  only once the project's `state/` lists (a folder below it missing is then gone), and stops
-  before a source while macOS's memory pressure is at warning or worse (the rest held to the next
-  run). A term's folder without its file is verified with nothing in it; a frame that doesn't
-  decode is counted (`skipped`), its source's other frames brought. The lead's history file of before its days
+  next start); one failure keeps every NAS copy. It runs only while the agent's loop last saw
+  its run's gates leading with duties on and its pool step not taken for hung, looked at before
+  each run and again just before its removals (a run that lost it removes nothing); only once
+  the project's `state/` lists (a folder below it missing is then gone); and stops before a source
+  while macOS's memory pressure is at warning or worse (the rest held to the next run). A file
+  not found is gone only while `state/` still lists; a term's folder that lists without its
+  file is verified with nothing in it. A frame that doesn't decode is counted (`skipped`), its
+  source's other frames brought. The lead's history file of before its days
   (`coord/history.jsonl`) is folded into them as the coordinator starts. Measured 30 Nov on the M1
   on a copy of the NAS's (539 sources, 933 MB read: 50 history tars, 2 forecasts' month tars and 8
   days, 9 inputs' days, 352 terms' inputs, 118 live days): 80 s, a peak footprint of 1.2 GB, a

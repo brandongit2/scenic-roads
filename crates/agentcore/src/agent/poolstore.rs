@@ -67,19 +67,28 @@ pub fn days_in(dir: &Path, ext: &str, from: u64, to: u64) -> Vec<(String, PathBu
     days(dir, ext).into_iter().filter(|(d, _)| *d >= a && b.as_ref().is_none_or(|b| d <= b)).collect()
 }
 
-/// `b` appended to the file at `p` (made, its folder too) in one write: two writers' appends (the
-/// lead's own and the import's, crate::agent::nasimport) never interleave on a local disk. A line
-/// file (`b` ending a line) whose last line a crash cut short gets a line's end first, so the cut
-/// line stays apart from the new ones (two writers both seeing it: an empty line, which readers
-/// pass over). `synced`: on the disk before it returns, a file new to its folder with the
-/// folder's entry too.
+/// `b` (zstd frames, the forecasts' and their inputs') appended as it is to the file at `p` (made,
+/// its folder too) in one write: two writers' appends (the lead's own and the import's,
+/// crate::agent::nasimport) never interleave on a local disk. `synced`: on the disk before it
+/// returns, a file new to its folder with the folder's entry too.
 pub fn append(p: &Path, b: &[u8], synced: bool) -> io::Result<()> {
+    append_as(p, b, synced, false)
+}
+
+/// `b` (whole lines, the history's) appended as `append` does, the file's last line ended first
+/// when a crash cut it short, so it stays apart from the new ones (two writers both seeing it: an
+/// empty line, which readers pass over).
+pub fn append_lines(p: &Path, b: &[u8], synced: bool) -> io::Result<()> {
+    append_as(p, b, synced, true)
+}
+
+fn append_as(p: &Path, b: &[u8], synced: bool, lines: bool) -> io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).read(true).open(p)?;
     let len = f.metadata()?.len();
-    let torn = b.ends_with(b"\n") && len > 0 && {
+    let torn = lines && len > 0 && {
         use std::io::{Read, Seek, SeekFrom};
         let mut last = [0u8];
         f.seek(SeekFrom::Start(len - 1))?;
@@ -139,19 +148,21 @@ mod tests {
     }
 
     /// A line cut short at the file's end stays a line of its own when lines are appended after
-    /// it; frames' bytes are appended as they are; temporary names never repeat.
+    /// it; frames' bytes are appended as they are, whatever they end in; temporary names never
+    /// repeat.
     #[test]
     fn a_torn_last_line_is_ended_before_an_append() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("h").join("2026-11-02.jsonl");
-        append(&p, b"{\"a\":1}\n{\"b\"", true).unwrap();
-        append(&p, b"{\"c\":3}\n", true).unwrap();
-        append(&p, b"{\"d\":4}\n", false).unwrap();
+        append_lines(&p, b"{\"a\":1}\n{\"b\"", true).unwrap();
+        append_lines(&p, b"{\"c\":3}\n", true).unwrap();
+        append_lines(&p, b"{\"d\":4}\n", false).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"a\":1}\n{\"b\"\n{\"c\":3}\n{\"d\":4}\n");
         let z = d.path().join("f.jsonl.zst");
         append(&z, b"\x28\xb5", false).unwrap();
-        append(&z, b"\x2f\xfd", false).unwrap();
-        assert_eq!(std::fs::read(&z).unwrap(), b"\x28\xb5\x2f\xfd");
+        append(&z, b"\x2f\xfd}\n", false).unwrap();
+        append(&z, b"x}\n", false).unwrap();
+        assert_eq!(std::fs::read(&z).unwrap(), b"\x28\xb5\x2f\xfd}\nx}\n");
         assert_ne!(tmp_path(&p), tmp_path(&p));
         assert!(store::whole::is_tmp(&tmp_path(&p)));
     }

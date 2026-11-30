@@ -21,7 +21,7 @@
 //! fails the run, which is tried again an hour on):
 //!
 //! - **Merged, never doubled:** a line (a frame's lines) already in its day's file isn't written
-//!   again; the rest appended in one write (as the lead's own appends are: poolstore::append),
+//!   again; the rest appended in one write (as the lead's own appends are: poolstore::append_lines, append),
 //!   synced to the disk. So a run again, or one resumed after a stop, writes nothing twice.
 //! - **Verified:** the day's file read back after the write, every line of the source found in it
 //!   (a live day: its bytes the same, SHA-256), and the counts kept: the source's size, SHA-256 and
@@ -126,12 +126,14 @@ fn kind_name(rel: &str) -> &'static str {
 }
 
 /// What a run acts through: a NAS removal (a file, or a folder: true), a look between each
-/// source's write and its check (a test's, to spoil a write), and the memory brake looked at
-/// before each source (why it's on; None: off).
+/// source's write and its check (a test's, to spoil a write), the memory brake looked at before
+/// each source (why it's on; None: off), and whether this process leads with its duties on,
+/// looked at as the run starts and again just before its removals.
 pub struct Ways<'a> {
     pub remove: &'a dyn Fn(&NasPath, bool) -> io::Result<()>,
     pub after_write: &'a dyn Fn(&Path),
     pub brake: &'a dyn Fn() -> Option<String>,
+    pub leads: &'a dyn Fn() -> bool,
 }
 
 /// A NAS removal under nasread's deadline.
@@ -142,17 +144,19 @@ pub fn nas_remove(p: &NasPath, dir: bool) -> io::Result<()> {
 
 fn no_look(_: &Path) {}
 
-/// The memory brake as a run looks at it: macOS's memory pressure at warning or critical (the
-/// brake's first test, crate::agent::memguard's `Reading::brake`, read on the run's own thread).
+/// The memory brake as a run looks at it: the brake's first test (crate::agent::memguard's
+/// `pressure_brake`) on the kernel's pressure, read on the run's own thread.
 pub fn pressure_brake() -> Option<String> {
-    jobrt::sys::memory_pressure()
-        .filter(|&p| p >= 2)
-        .map(|p| format!("macOS's memory pressure is {}", if p >= 4 { "critical" } else { "at warning" }))
+    super::memguard::pressure_brake(jobrt::sys::memory_pressure()?)
 }
 
-/// The ways of a real run.
-pub fn ways() -> Ways<'static> {
-    Ways { remove: &nas_remove, after_write: &no_look, brake: &pressure_brake }
+fn always() -> bool {
+    true
+}
+
+/// The ways of a real run, leading as `leads` says.
+pub fn ways(leads: &dyn Fn() -> bool) -> Ways<'_> {
+    Ways { remove: &nas_remove, after_write: &no_look, brake: &pressure_brake, leads }
 }
 
 /// What a source is.
@@ -182,24 +186,32 @@ struct Listed {
     folders: Vec<String>,
 }
 
+/// The names in folder `rel` under `root`, sorted, temporary files left out; None: no such folder.
+fn names(root: &NasRoot, rel: &str) -> io::Result<Option<Vec<String>>> {
+    let p = root.join(rel);
+    let q = p.clone();
+    match nasread::with(&p, move || q.read_dir()) {
+        Ok(v) => {
+            let mut n: Vec<String> =
+                v.into_iter().map(|e| e.name).filter(|n| !store::whole::is_tmp(Path::new(n))).collect();
+            n.sort();
+            Ok(Some(n))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the project's `state/` lists now: a NotFound below it is then the file's, not a mount
+/// gone (an empty mount point).
+fn state_lists(root: &NasRoot) -> bool {
+    matches!(names(root, "state"), Ok(Some(_)))
+}
+
 /// Lists the sources under `root`: a listing a folder (a host's live folder its own), never one a
 /// term's folder (its one file named).
 fn list(root: &NasRoot) -> io::Result<Listed> {
-    // (A folder's names, sorted, temporary files left out; None: no such folder.)
-    let names = |rel: &str| -> io::Result<Option<Vec<String>>> {
-        let p = root.join(rel);
-        let q = p.clone();
-        match nasread::with(&p, move || q.read_dir()) {
-            Ok(v) => {
-                let mut n: Vec<String> =
-                    v.into_iter().map(|e| e.name).filter(|n| !store::whole::is_tmp(Path::new(n))).collect();
-                n.sort();
-                Ok(Some(n))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
-    };
+    let names = |rel: &str| names(root, rel);
     // (The project's `state/` listed first: a folder below it missing is gone only when `state/`
     // is there to say so; a root that isn't the project's, or a mount gone, is an error.)
     if names("state")?.is_none() {
@@ -315,7 +327,7 @@ fn merge_lines(p: &Path, lines: &[&[u8]], ways: &Ways) -> Result<u64> {
         }
     }
     if !add.is_empty() {
-        poolstore::append(p, &add, true).with_context(|| format!("append to {}", p.display()))?;
+        poolstore::append_lines(p, &add, true).with_context(|| format!("append to {}", p.display()))?;
     }
     (ways.after_write)(p);
     let back = line_keys(p)?;
@@ -428,6 +440,7 @@ fn import(home: &Path, s: &Src, b: &[u8], ways: &Ways) -> Result<(u64, u64)> {
 /// folder `home` and verified; then, unless `dry_run` and only when every source was verified,
 /// their files and folders removed from the NAS. Its record written (`RECORD`) and returned.
 pub fn run(root: &NasRoot, home: &Path, dry_run: bool, now: u64, ways: &Ways) -> Result<Record> {
+    ensure!((ways.leads)(), "this process doesn't lead its pool with its duties on");
     let mut listed = list(root).context("the NAS's folders not listed")?;
     let mut rec = Record { dry_run, ..Default::default() };
     // (A live day the same bytes as another host's: kept once, under the host with the most days,
@@ -459,9 +472,18 @@ pub fn run(root: &NasRoot, home: &Path, dry_run: bool, now: u64, ways: &Ways) ->
         let q = p.clone();
         let b = match nasread::with_big(&p, move || q.read()) {
             Ok(b) => b,
-            // (A term's folder without its file, named rather than listed: nothing to bring.)
+            // (A term's folder without its file, named rather than listed: nothing to bring, once its
+            // folder lists without it; a folder that doesn't list, a mount gone, is no answer.)
             Err(e) if e.kind() == io::ErrorKind::NotFound && matches!(s.kind, Kind::Term(_)) => {
-                rec.verified.insert(s.rel.clone(), Source::default());
+                let folder = s.rel.strip_suffix(&format!("/{TERM_FILE}")).unwrap_or(&s.rel);
+                match names(root, folder) {
+                    Ok(Some(n)) if !n.iter().any(|n| n == TERM_FILE) => {
+                        rec.verified.insert(s.rel.clone(), Source::default());
+                    }
+                    _ => {
+                        rec.failed.insert(s.rel.clone(), format!("not read: {e}; its folder doesn't list without it"));
+                    }
+                }
                 continue;
             }
             Err(e) => {
@@ -512,7 +534,12 @@ pub fn run(root: &NasRoot, home: &Path, dry_run: bool, now: u64, ways: &Ways) ->
         }
     }
     if rec.failed.is_empty() && !dry_run {
-        remove(root, &listed, &mut rec, ways);
+        // (Looked at again just before: a process that stopped leading meanwhile removes nothing.)
+        if (ways.leads)() {
+            remove(root, &listed, &mut rec, ways);
+        } else {
+            rec.kept.insert("(every source)".into(), "not removed: this process no longer leads".into());
+        }
         rec.done = rec.kept.is_empty();
     }
     rec.at = now;
@@ -523,12 +550,14 @@ pub fn run(root: &NasRoot, home: &Path, dry_run: bool, now: u64, ways: &Ways) ->
 }
 
 /// The run's sources, every one verified, removed from the NAS by their names, then their folders.
+/// One not found is gone only while `state/` still lists (else the mount went: kept).
 fn remove(root: &NasRoot, listed: &Listed, rec: &mut Record, ways: &Ways) {
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound && state_lists(root);
     for s in &listed.sources {
         debug_assert!(rec.verified.contains_key(&s.rel));
         match (ways.remove)(&root.join(&s.rel), false) {
             Ok(()) => rec.removed.push(s.rel.clone()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => rec.removed.push(s.rel.clone()),
+            Err(e) if gone(&e) => rec.removed.push(s.rel.clone()),
             Err(e) => {
                 rec.kept.insert(s.rel.clone(), e.to_string());
             }
@@ -537,7 +566,7 @@ fn remove(root: &NasRoot, listed: &Listed, rec: &mut Record, ways: &Ways) {
     for f in &listed.folders {
         match (ways.remove)(&root.join(f), true) {
             Ok(()) => rec.removed.push(format!("{f}/")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if gone(&e) => {}
             Err(e) => {
                 rec.kept.insert(format!("{f}/"), e.to_string());
             }
@@ -545,58 +574,82 @@ fn remove(root: &NasRoot, listed: &Listed, rec: &mut Record, ways: &Ways) {
     }
 }
 
-/// The lead's import, on a thread of its own from its agent's start: a run once the NAS is seen
-/// (`root`: None while it isn't) and while this process leads its pool (`leads`; None: its agent
-/// gone, and the thread with it), again `AGAIN` after one that didn't finish, until one finds
-/// nothing left; none at all once the record says done. What each run did said in the log.
+/// The lead's import, on a thread of its own from its agent's start: a run once this process leads
+/// with its duties on (`leads`: its loop's last word; None, its agent gone, and the thread ends,
+/// said) and the NAS is seen (`root`: None while it isn't), each looked at every minute; again
+/// `AGAIN` after a run that didn't finish, until one finds nothing left; none at all once the
+/// record says done. What each run did said in the log.
 pub fn spawn(
     root: impl Fn() -> Option<NasRoot> + Send + 'static,
     leads: impl Fn() -> Option<bool> + Send + 'static,
     home: PathBuf,
 ) {
-    if Record::read(&poolstore::coord_dir(&home)).done {
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("nas-import".into()).spawn(move || loop {
-        // (Only while this process leads: a lead that lost its pool brings nothing into a store no
-        // longer the pool's, and takes nothing off the NAS. Its agent gone: the thread ends.)
-        let Some(lead) = leads() else { return };
-        let r = match root() {
-            Some(r) if lead => r,
-            _ => {
-                std::thread::sleep(Duration::from_secs(60));
-                continue;
-            }
-        };
-        let t = std::time::Instant::now();
-        match run(&r, &home, false, super::jobs::now_s(), &ways()) {
-            Ok(rec) => {
-                let counts: Vec<String> = rec
-                    .counts()
-                    .into_iter()
-                    .map(|(k, (n, items, bytes))| format!("{k}: {n} sources, {items} items, {bytes} B"))
-                    .collect();
-                eprintln!(
-                    "agent: the NAS's pool data into the store ({:.0} s): {}; {} removed from the NAS{}",
-                    t.elapsed().as_secs_f64(),
-                    if counts.is_empty() { "nothing there".to_string() } else { counts.join("; ") },
-                    rec.removed.len(),
-                    if rec.done { ", done" } else { "" }
-                );
-                for (s, why) in rec.failed.iter().chain(&rec.kept) {
-                    eprintln!("agent: the NAS's pool data: {s} kept on the NAS: {why}");
-                }
-                if rec.done {
-                    return;
-                }
-            }
-            Err(e) => eprintln!("agent: the NAS's pool data not taken (tried again in an hour): {e:#}"),
-        }
-        std::thread::sleep(AGAIN);
-    });
-    if let Err(e) = spawned {
+    if let Err(e) = spawn_with(root, leads, home, Duration::from_secs(60), AGAIN) {
         eprintln!("agent: the NAS's pool data's thread: {e}");
     }
+}
+
+/// `spawn`, its looks `wait` apart, a run that didn't finish taken again `again` on (none once
+/// the record says done).
+fn spawn_with(
+    root: impl Fn() -> Option<NasRoot> + Send + 'static,
+    leads: impl Fn() -> Option<bool> + Send + 'static,
+    home: PathBuf,
+    wait: Duration,
+    again: Duration,
+) -> io::Result<Option<std::thread::JoinHandle<()>>> {
+    if Record::read(&poolstore::coord_dir(&home)).done {
+        return Ok(None);
+    }
+    std::thread::Builder::new()
+        .name("nas-import".into())
+        .spawn(move || loop {
+            // (Only while this process leads: a lead that lost its pool, or whose pool step is taken
+            // for hung, brings nothing into a store no longer the pool's, and takes nothing off the
+            // NAS; the NAS not even looked at.)
+            match leads() {
+                None => {
+                    eprintln!("agent: the NAS's pool data: the agent is gone, its import's thread ends");
+                    return;
+                }
+                Some(false) => {
+                    std::thread::sleep(wait);
+                    continue;
+                }
+                Some(true) => {}
+            }
+            let Some(r) = root() else {
+                std::thread::sleep(wait);
+                continue;
+            };
+            let t = std::time::Instant::now();
+            let lead_now = || leads() == Some(true);
+            match run(&r, &home, false, super::jobs::now_s(), &ways(&lead_now)) {
+                Ok(rec) => {
+                    let counts: Vec<String> = rec
+                        .counts()
+                        .into_iter()
+                        .map(|(k, (n, items, bytes))| format!("{k}: {n} sources, {items} items, {bytes} B"))
+                        .collect();
+                    eprintln!(
+                        "agent: the NAS's pool data into the store ({:.0} s): {}; {} removed from the NAS{}",
+                        t.elapsed().as_secs_f64(),
+                        if counts.is_empty() { "nothing there".to_string() } else { counts.join("; ") },
+                        rec.removed.len(),
+                        if rec.done { ", done" } else { "" }
+                    );
+                    for (s, why) in rec.failed.iter().chain(&rec.kept) {
+                        eprintln!("agent: the NAS's pool data: {s} kept on the NAS: {why}");
+                    }
+                    if rec.done {
+                        return;
+                    }
+                }
+                Err(e) => eprintln!("agent: the NAS's pool data not taken (tried again in an hour): {e:#}"),
+            }
+            std::thread::sleep(again);
+        })
+        .map(Some)
 }
 
 /// The history file a lead kept before its days (`coord/history.jsonl`, the last week's) folded
@@ -622,7 +675,7 @@ pub fn fold_history_file(coord: &Path) {
         let dir = coord.join(poolstore::HISTORY);
         let mut n = 0;
         for (day, lines) in by_day {
-            n += merge_lines(&poolstore::day_path(&dir, &day, poolstore::JSONL), &lines, &ways())?;
+            n += merge_lines(&poolstore::day_path(&dir, &day, poolstore::JSONL), &lines, &ways(&always))?;
         }
         std::fs::remove_file(&f)?;
         Ok(n)
@@ -735,7 +788,7 @@ mod tests {
     }
 
     fn quiet() -> Ways<'static> {
-        Ways { remove: &local_remove, after_write: &no_look, brake: &no_brake }
+        Ways { remove: &local_remove, after_write: &no_look, brake: &no_brake, leads: &always }
     }
 
     /// The store's contents, for comparing runs: each file's bytes by its path under `home`.
@@ -829,8 +882,14 @@ mod tests {
             *left.borrow_mut() -= 1;
             (quiet().remove)(p, dir)
         };
-        let first =
-            run(&root, h.path(), false, NOW, &Ways { remove: &cut, after_write: &|_| {}, brake: &no_brake }).unwrap();
+        let first = run(
+            &root,
+            h.path(),
+            false,
+            NOW,
+            &Ways { remove: &cut, after_write: &|_| {}, brake: &no_brake, leads: &always },
+        )
+        .unwrap();
         assert_eq!(first.removed.len(), 3);
         assert!(!first.done && !first.kept.is_empty());
         assert!(!Record::read(&poolstore::coord_dir(h.path())).done);
@@ -868,7 +927,7 @@ mod tests {
                 h.path(),
                 false,
                 NOW,
-                &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake },
+                &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake, leads: &always },
             )
             .unwrap();
             assert!(!rec.failed.is_empty(), "{ends}: {rec:?}");
@@ -932,9 +991,14 @@ mod tests {
             *looks.borrow_mut() += 1;
             (*looks.borrow() > 2).then(|| "pressure".to_string())
         };
-        let rec =
-            run(&root, h.path(), false, NOW, &Ways { remove: &quiet().remove, after_write: &no_look, brake: &brake })
-                .unwrap();
+        let rec = run(
+            &root,
+            h.path(),
+            false,
+            NOW,
+            &Ways { remove: &quiet().remove, after_write: &no_look, brake: &brake, leads: &always },
+        )
+        .unwrap();
         assert_eq!(rec.verified.len(), 2, "two sources before the brake");
         assert!(!rec.failed.is_empty() && rec.failed.values().all(|w| w == "held: pressure"));
         assert!(rec.removed.is_empty() && !rec.done);
@@ -984,11 +1048,127 @@ mod tests {
                 std::fs::write(p, b"").unwrap();
             }
         };
-        let rec =
-            run(&root, h.path(), false, NOW, &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake })
-                .unwrap();
+        let rec = run(
+            &root,
+            h.path(),
+            false,
+            NOW,
+            &Ways { remove: &quiet().remove, after_write: &spoil, brake: &no_brake, leads: &always },
+        )
+        .unwrap();
         assert!(rec.failed.contains_key(&format!("{LIVE}/{twin}")), "{rec:?}");
         assert!(rec.failed.contains_key(&format!("{LIVE}/mini-2/{}.bin.zst", day(5))), "{rec:?}");
+    }
+
+    /// A run with `at` done once, before its first source is read (the brake's look is the first
+    /// thing a source's turn does): `at` happens after the listing.
+    fn after_listing(root: &NasRoot, h: &Path, at: &dyn Fn()) -> Record {
+        let once = std::cell::Cell::new(true);
+        let brake = || {
+            if once.replace(false) {
+                at();
+            }
+            None
+        };
+        run(
+            root,
+            h,
+            false,
+            NOW,
+            &Ways { remove: &quiet().remove, after_write: &no_look, brake: &brake, leads: &always },
+        )
+        .unwrap()
+    }
+
+    /// A listed file gone after the listing (another writer's, or a mount going): not verified,
+    /// nothing removed, not done; never taken for a term's missing file.
+    #[test]
+    fn a_file_gone_after_the_listing_keeps_the_run_open() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let gone = format!("{LIVE}/m1/{}.bin.zst", day(5));
+        let rec = after_listing(&root, h.path(), &|| std::fs::remove_file(n.path().join(&gone)).unwrap());
+        assert!(rec.failed.contains_key(&gone), "{rec:?}");
+        assert!(rec.removed.is_empty() && !rec.done);
+        // (A term's folder gone too, the mount's way: its file's NotFound is no answer.)
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let term = format!("{TERMS}/300");
+        let rec = after_listing(&root, h.path(), &|| std::fs::remove_dir_all(n.path().join(&term)).unwrap());
+        assert!(rec.failed.contains_key(&format!("{term}/{TERM_FILE}")), "{rec:?}");
+        assert!(rec.removed.is_empty() && !rec.done);
+    }
+
+    /// A removal finding nothing while `state/` no longer lists (the mount gone): kept, not done.
+    #[test]
+    fn a_removal_not_found_with_the_mount_gone_is_kept() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let state = n.path().join("state");
+        let moved = n.path().join("away");
+        let lost = |_: &NasPath, _: bool| -> io::Result<()> {
+            if state.exists() {
+                std::fs::rename(&state, &moved)?;
+            }
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        };
+        let rec = run(
+            &root,
+            h.path(),
+            false,
+            NOW,
+            &Ways { remove: &lost, after_write: &no_look, brake: &no_brake, leads: &always },
+        )
+        .unwrap();
+        assert!(rec.removed.is_empty() && !rec.kept.is_empty() && !rec.done, "{rec:?}");
+    }
+
+    /// Not leading as a run starts: nothing done. Leading no more by its removals: every source
+    /// verified, none removed, not done.
+    #[test]
+    fn a_run_goes_by_leading_at_its_start_and_its_removals() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let never = || false;
+        let ways = Ways { remove: &quiet().remove, after_write: &no_look, brake: &no_brake, leads: &never };
+        assert!(run(&root, h.path(), false, NOW, &ways).is_err());
+        assert!(store_files(h.path()).is_empty());
+        let looks = std::cell::Cell::new(0);
+        let first_only = || {
+            looks.set(looks.get() + 1);
+            looks.get() == 1
+        };
+        let ways = Ways { remove: &quiet().remove, after_write: &no_look, brake: &no_brake, leads: &first_only };
+        let rec = run(&root, h.path(), false, NOW, &ways).unwrap();
+        assert!(rec.failed.is_empty() && !rec.verified.is_empty());
+        assert!(rec.removed.is_empty() && !rec.done && n.path().join(HISTORY_TARS).exists(), "{rec:?}");
+    }
+
+    /// The import's thread: the NAS not even looked at while this process doesn't lead; its agent
+    /// gone, the thread ends.
+    #[test]
+    fn the_import_thread_waits_while_not_leading_and_ends_with_its_agent() {
+        let (n, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = nas(n.path());
+        let looked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (l, a) = (looked.clone(), asked.clone());
+        let t = spawn_with(
+            move || {
+                l.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some(root.clone())
+            },
+            move || (a.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3).then_some(false),
+            h.path().to_path_buf(),
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+        )
+        .unwrap()
+        .unwrap();
+        t.join().unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 4);
+        assert_eq!(looked.load(std::sync::atomic::Ordering::Relaxed), 0, "the NAS not looked at");
+        assert!(n.path().join(HISTORY_TARS).exists() && store_files(h.path()).is_empty());
     }
 
     /// The lead's history file of before its days, folded into them once: each line into its
@@ -1053,7 +1233,7 @@ mod tests {
             Path::new(&home),
             true,
             super::super::jobs::now_s(),
-            &Ways { remove: &quiet().remove, after_write: &after, brake: &no_brake },
+            &Ways { remove: &quiet().remove, after_write: &after, brake: &no_brake, leads: &always },
         )
         .unwrap();
         eprintln!(

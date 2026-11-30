@@ -815,7 +815,7 @@ impl History {
             let mut line = serde_json::to_vec(&e).unwrap_or_default();
             line.push(b'\n');
             let day = crate::pool::journal::day(e.t).unwrap_or_default();
-            if let Err(err) = poolstore::append(&poolstore::day_path(dir, &day, poolstore::JSONL), &line, false) {
+            if let Err(err) = poolstore::append_lines(&poolstore::day_path(dir, &day, poolstore::JSONL), &line, false) {
                 eprintln!("coordinator: keeping the history: {err}");
             }
         }
@@ -1171,7 +1171,7 @@ mod tests {
         assert_eq!(h.add(Event { step: Some("unit".into()), ..Event::new("start") }), 2);
         // A line cut short (a crash) is passed over; numbers go on.
         let today = poolstore::day_path(&p, &crate::pool::journal::day(now_s()).unwrap(), poolstore::JSONL);
-        poolstore::append(&today, b"{\"seq\":3,\"t\":", false).unwrap();
+        poolstore::append_lines(&today, b"{\"seq\":3,\"t\":", false).unwrap();
         let mut h = History::load(crate::agent::seam::for_tests(), Some(&p));
         assert_eq!(h.seq(), 2);
         assert_eq!(h.since(1, 10).iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["start"]);
@@ -1640,7 +1640,7 @@ mod tests {
                 line.extend(serde_json::to_vec(&e).unwrap());
                 line.push(b'\n');
             }
-            poolstore::append(&poolstore::day_path(&p, &day, poolstore::JSONL), &line, false).unwrap();
+            poolstore::append_lines(&poolstore::day_path(&p, &day, poolstore::JSONL), &line, false).unwrap();
         }
         assert!(poolstore::days(&p, poolstore::JSONL).len() >= 3, "over several days");
         for since in [0, 1, 999, 2499, 2500, 2501, 3999, 4000, 5000] {

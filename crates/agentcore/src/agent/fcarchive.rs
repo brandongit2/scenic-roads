@@ -584,6 +584,23 @@ mod tests {
         assert_eq!(read(r.path(), NOW, NOW + 3600).len(), 2);
     }
 
+    /// A frame whose stored bytes end a line (a raw block of one line) appended after another frame
+    /// is appended as it is: both read back, none taken for damaged.
+    #[test]
+    fn a_frame_ending_a_line_is_appended_as_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("2026-11-02.jsonl.zst");
+        let big: Vec<u8> = (0..200).flat_map(|i| format!("{{\"n\":{i}}}\n").into_bytes()).collect();
+        let raw = compress(b"{\"x\":1}\n").unwrap();
+        assert!(raw.ends_with(b"}\n"), "a raw block: its content as it is, at the frame's end");
+        poolstore::append(&p, &compress(&big).unwrap(), true).unwrap();
+        poolstore::append(&p, &raw, true).unwrap();
+        let b = std::fs::read(&p).unwrap();
+        let mut lines = 0;
+        let skipped = frames_with(&b, "test", decode, |_, v| lines += super::lines(&v).count());
+        assert_eq!((skipped, lines), (0, 201));
+    }
+
     /// Task #1600: every day is kept as its own file for good, in the one form whatever its age,
     /// and read back over any span; a day's forecast there twice (an import's frame beside its own)
     /// is read once.

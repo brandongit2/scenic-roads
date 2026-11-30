@@ -911,7 +911,7 @@ mod tests {
         let day = crate::pool::journal::day(t + 10).unwrap();
         let line = serde_json::to_string(&Event { t: t + 10, ..noted.clone() }).unwrap() + "\n";
         let p = crate::agent::poolstore::day_path(d.path(), &day, crate::agent::poolstore::JSONL);
-        crate::agent::poolstore::append(&p, line.as_bytes(), false).unwrap();
+        crate::agent::poolstore::append_lines(&p, line.as_bytes(), false).unwrap();
         let mut m = PlannedNotes::default();
         assert!(m.begin(t, &[ev("agent", t + 100)], t + 300));
         m.seed_from_days(d.path().to_path_buf());
@@ -973,7 +973,7 @@ mod tests {
                 &crate::pool::journal::day(e.t).unwrap(),
                 crate::agent::poolstore::JSONL,
             );
-            crate::agent::poolstore::append(&p, line(e).as_bytes(), false).unwrap();
+            crate::agent::poolstore::append_lines(&p, line(e).as_bytes(), false).unwrap();
         }
         let h = load_history(HistoryFrom::Days(&days), 21);
         assert_eq!(h.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["catalog", "merged", "pause"]);
