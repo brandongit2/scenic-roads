@@ -4238,7 +4238,13 @@ fn unit_snap(out: &Out, args: &[String]) -> Result<()> {
     if rep.kept_ways > 0 && rep.owned > 0 {
         let _p = phase("making the base pack");
         let lg = Legacy::open(&folder)?;
-        legacy::write_base(&lg, u, &owned_ways(&lg, u), &format!("pass:{date}"), &dir.join(format!("base-{}.sect", u.dash())))?;
+        legacy::write_base(
+            &lg,
+            u,
+            &owned_ways(&lg, u),
+            &format!("pass:{date}"),
+            &dir.join(format!("base-{}.sect", u.dash())),
+        )?;
     }
     eprintln!(
         "unit-snap {}: {} of {} ways kept, {} owned, in {:.1?}; snapshots in {}",

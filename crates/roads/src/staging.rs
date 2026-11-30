@@ -785,6 +785,79 @@ mod tests {
         assert!(read[2] > 0 && read[2] < read[0], "{read:?}");
     }
 
+    /// A pack's tiles reach the archive as their spans are read, a thread's span at a time, never
+    /// the pack's wanted tiles held together (task #1263: a dense z6 tile's deep tiles under its
+    /// roads were 12 GB, held whole before the archive was written): the first tile is handed on
+    /// before most of the pack is read, and every tile comes once, in the pack's order, checked.
+    #[test]
+    fn a_packs_tiles_are_handed_on_as_its_spans_are_read() {
+        let d = tempfile::tempdir().unwrap();
+        let mut out =
+            Out::unbound(&store::nasfs::NasRoot::local_for_test(&d.path().join("root")), &d.path().join("scratch"))
+                .unwrap();
+        // 16 × 16 z14 tiles of 300 KB each (past the spans' gap: every other one wanted is its own
+        // span), bytes of their own.
+        let blob = |x: u32, y: u32| -> Vec<u8> {
+            let mut s = (x as u64) << 32 | y as u64 | 1;
+            (0..300_000)
+                .map(|_| {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    s as u8
+                })
+                .collect()
+        };
+        let (x0, y0) = (9000u32, 6000u32);
+        let mut tiles: Vec<(u8, u32, u32, Vec<u8>, u32)> = Vec::new();
+        for x in x0..x0 + 16 {
+            for y in y0..y0 + 16 {
+                tiles.push((14, x, y, blob(x, y), 1));
+            }
+        }
+        let logical = terrain::layers::write_pack(
+            &mut out,
+            "terrain",
+            codecs::terrain_codec::ENCODING,
+            false,
+            "deep",
+            (10, x0 >> 4, y0 >> 4),
+            &mut tiles.into_iter(),
+        )
+        .unwrap()
+        .unwrap()
+        .0;
+        let reading = Arc::new(Reading::default());
+        let src = ReadFrom::Manifest(&out, None);
+        let place = src.file(&logical, &reading).unwrap();
+        let pf = place.loc().open_plain().unwrap();
+        let idx = PackIndex::read_from(&pf).unwrap();
+        let want: Vec<(u8, u32, u32)> = (x0..x0 + 16)
+            .flat_map(|x| (y0..y0 + 16).map(move |y| (14, x, y)))
+            .filter(|t| (t.1 + t.2) % 2 == 0)
+            .collect();
+        let r = Reading::default();
+        let mut got: Vec<(u8, u32, u32)> = Vec::new();
+        let mut read_at_first = None;
+        read_tiles(&pf, &idx, &want, Some(&r), &mut |t, b| {
+            read_at_first.get_or_insert(r.at.load(Relaxed));
+            assert!(b == blob(t.1, t.2), "{t:?}");
+            got.push(t);
+            Ok(())
+        })
+        .unwrap();
+        let all = r.at.load(Relaxed);
+        assert_eq!(all, want.len() as u64 * 300_000, "each wanted tile read once, alone");
+        assert!(rayon::current_num_threads() < want.len() / 2, "the test wants more spans than threads");
+        assert!(
+            read_at_first.unwrap() * 2 <= all,
+            "{read_at_first:?} of {all} bytes read before the first tile went on"
+        );
+        let mut sorted = want.clone();
+        sorted.sort_unstable_by_key(|t| idx.find(t.0, t.1, t.2).unwrap().offset);
+        assert_eq!(got, sorted, "every tile once, in the pack's order");
+    }
+
     /// A staging's share done moves as it reads, within a pack too: a pack copied here by its bytes
     /// copied, a strip read from the NAS by its spans, a grid's tiles by those read; what's read
     /// here already counts for nothing, and its line says where it is.

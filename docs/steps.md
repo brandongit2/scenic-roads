@@ -714,6 +714,32 @@ a scratch folder, wiped at each run:
    `global/roaden/<u>` (the roads' own English), and `grid-*` hi packs. A z6 tile
    left with no ways in the coverage drops them.
 
+**Memory.** No part of the job holds a z6 tile's terrain or its vertices whole in its own memory:
+- Staging (step 4) writes each terrain tile to `terrain.tiles` as its span is read (crate::staging::read_tiles:
+  as many spans of up to 32 MB at once as the job has threads; the archive's index sorts them), and
+  decodes the z11 tiles into `grid.terrain.i16` as they come. What it holds is those spans and the
+  z11 grids over the staged area (2 bytes a cell for the terrain, then 1 for each grid in turn), so it
+  grows with the area, not with the deep tiles under the roads.
+- The base pack (step 7, codecs::legacy::write_base) is written a way at a time from the folder's
+  memory-mapped arrays: it holds the records of the ways U owns (their strings, z9 sub-tiles, rail
+  relations and sample runs), about 70 bytes a way.
+- The peak is then the programs' own, which grow with the vertices: `extract`, `elev`, `tile elev`
+  and `scenic-metrics` view.
+
+Measured on the M1, by `unit-snap` (each tile's before and after runs one at a time; the coverage
+read from its cache, as a job's is; the group's footprint sampled every 100 ms). The outputs were
+byte-identical: the base pack and every file of the folder (`terrain.tiles` tile for tile: its
+blobs are laid out in the order they're read).
+
+| z6 tile | vertices | NAS read staging | peak before | peak after | wall before → after |
+| --- | --- | --- | --- | --- | --- |
+| 6/31/20 | 17.9 M | 29 MB (its packs here) | 1.29 GB | 1.11 GB (`extract`) | 107 → 131 s |
+| 6/57/23 | 29.9 M | 2.9 GB | 2.80 GB (staging) | 1.40 GB (`tile elev`) | 220 → 220 s |
+| 6/20/23 | 3.5 M | 3.8 GB | 3.66 GB (staging) | 0.63 GB | 213 → 204 s |
+| 6/18/24 | 53.3 M | 1.1 GB | 3.75 GB (base pack) | 1.56 GB (`extract`) | 284 → 306 s |
+
+The walls move with the NAS's reads, not the change.
+
 Elevations are u16 decimetres from −500 m (to 6,053.5 m); readers also take older packs' i16.
 
 Landmark candidates and peaks have their own per-z6-tile jobs (`docs/phase5.md`).

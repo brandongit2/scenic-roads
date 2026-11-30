@@ -1,8 +1,8 @@
 //! A z6 tile folder's arrays (ways.bin, verts.bin and the per-vertex and per-sample arrays the z6 tile's
 //! steps write) as its base pack (docs/formats.md "Base pack").
 
-use crate::tile::TileId;
 use crate::summary::Summary;
+use crate::tile::TileId;
 use anyhow::{ensure, Result};
 use rayon::prelude::*;
 use roadcore::elev;
@@ -288,7 +288,10 @@ mod tests {
         put("vterrain.i16", bytes(&(0..nv).map(|k| (k % 3000) as i16 - 100).collect::<Vec<_>>()));
         put("samples.bin", bytes(&samples));
         put("samples.ch.u8", &(0..samples.len() * ch::N).map(|k| (k % 241) as u8).collect::<Vec<_>>());
-        put("rail-rels.bin", &rels.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()].concat()).collect::<Vec<_>>());
+        put(
+            "rail-rels.bin",
+            &rels.iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()].concat()).collect::<Vec<_>>(),
+        );
     }
 
     /// The base pack as the sections were built before they were streamed: each section whole, in

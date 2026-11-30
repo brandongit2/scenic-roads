@@ -56,8 +56,9 @@ impl Summary {
     /// `v` with their elevations `e`; neither its counts nor the extent (`of`'s, over every vertex).
     /// Ways added in order add up as `of` does.
     pub fn add_way(&mut self, w: &WayRec, v: &[[i32; 2]], e: Elevs) {
-        let seg =
-            |k: usize| dist_m(v[k - 1][0] as f64 * E7, v[k - 1][1] as f64 * E7, v[k][0] as f64 * E7, v[k][1] as f64 * E7);
+        let seg = |k: usize| {
+            dist_m(v[k - 1][0] as f64 * E7, v[k - 1][1] as f64 * E7, v[k][0] as f64 * E7, v[k][1] as f64 * E7)
+        };
         if class::is_rail(w.class) {
             let l: f64 = (1..v.len()).map(seg).sum();
             for (k, km) in self.rail_km.iter_mut().enumerate() {
