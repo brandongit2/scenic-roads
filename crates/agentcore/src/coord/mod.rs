@@ -9697,6 +9697,59 @@ mod tests {
         assert_eq!(g.peak_mb, 0);
     }
 
+    /// Task #1606 (30 Nov, live): unit's way moved (#1263), so its 1128 runs were all of another
+    /// way, and its last z6 tiles' extract guesses (20.1 GB for 6/18/23's) fit no Mac. A guess-first
+    /// step with no run of the way it runs now is a cold start (crate::needs::From::Table), not
+    /// sized by its guess as if measured: it goes alone to a Mac holding no job, though its
+    /// provisional need fits none and no floor of its says anything, one job of its step in the
+    /// pool at a time; never beside a job, nor a second cold start on that Mac.
+    #[test]
+    fn a_guess_first_steps_cold_start_past_every_mac_goes_alone_to_an_idle_mac() {
+        let (_d, c, m1, _clock) = every((0, 0));
+        let m2 = client::Client::at(m1.urls(), c.contact.token.clone(), "m2");
+        let old = cost_version("unit").wrapping_add(1);
+        let costs: Vec<(String, Cost)> = (1..=12u64)
+            .map(|i| (format!("6/1/{i}"), Cost { peak_mb: 13_000, secs: 600, v: old, ..Default::default() }))
+            .collect();
+        c.add_costs_by(&costs, "m1");
+        measured_offer(&c, "lo", &[("3/1/1", Some((500, 100, 60)))]);
+        let units: Vec<(String, String, u64)> =
+            ["6/18/23", "6/18/24"].iter().map(|t| (t.to_string(), format!("k {t}"), 2058 << 20)).collect();
+        let lo = vec![("3/1/1".to_string(), "k 3/1/1".to_string(), 0)];
+        c.offer(
+            "p",
+            vec![
+                Offer { step: "unit".into(), targets: units, job: None, args: Vec::new() },
+                Offer { step: "lo".into(), targets: lo, job: None, args: Vec::new() },
+            ],
+        );
+        let t = vec!["6/18/23".to_string()];
+        {
+            let s = c.shared.lock().unwrap();
+            assert_eq!(s.cold_floor("unit", "6/18/23"), None, "no floor of its says anything");
+            assert!(s.provisional("unit", &t).is_some_and(|m| m.mem_mb > 16_000), "past every Mac");
+        }
+        let idle = |w: &str, want: usize| Ask {
+            want,
+            can: vec!["unit".into(), "lo".into()],
+            ..every_ask(w, "unit", 3_600, 100_000)
+        };
+        // (m2 holds a job of another step: no cold start past its room beside it, the job's cores
+        // left idle too (`Capacity::idle`), so its Mac's cores don't keep the cold start out alone.)
+        let lo = m2.ask(&Ask { can: vec!["lo".into()], ..idle("m2", 1) }).unwrap().expect("lo");
+        let beside = idle("m2", 3);
+        let cap = beside.cap.clone().map(|c| Capacity { idle: vec![lo.lease], ..c });
+        assert!(granted(&m2, &Ask { cap, ..beside }).is_empty(), "never beside a job");
+        // (m1 holds nothing: one job of it, alone, though it wants three.)
+        assert_eq!(all_granted(&m1, &idle("m1", 3)), [vec!["6/18/23".to_string()]], "alone, to the idle Mac");
+        m2.give_back(lo.lease, "the test").unwrap();
+        let unit_only = |w: &str| Ask { can: vec!["unit".into()], ..idle(w, 3) };
+        assert!(granted(&m2, &unit_only("m2")).is_empty(), "one cold start of its step in the pool at a time");
+        assert!(granted(&m1, &unit_only("m1")).is_empty(), "nor a second on its Mac");
+        let s = c.shared.lock().unwrap();
+        assert!(s.measured("unit", "6/18/24").is_none(), "no run of the way it runs now: a cold start");
+    }
+
     /// Task #1253 review: a z6 tile's run of another way than unit's now, one that would sort after
     /// it too, sizes nothing (`unit_peak`): its extract's guess does.
     #[test]

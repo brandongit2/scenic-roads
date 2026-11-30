@@ -24,13 +24,15 @@
 //!   percentile of its runs of about its size), its parallelism, its memory and disk (a high
 //!   percentile of the runs its size or more), its NAS bytes per unit; its time on a Mac its work at
 //!   that Mac's speed over the cores it can use, plus the rest.
-//! - **Guess first** (z6 tiles and landmark candidates, `GUESS_FIRST`): while the model has fewer than
-//!   `MIN_RUNS` runs, the caller's guess scaled by the target's extract comes before it, so one dense
-//!   z6 tile doesn't set every other's need.
-//! - **Table**: the caller's guess, when nothing of the step was measured (a cold start: the
-//!   coordinator packs it by the step's runs of its latest earlier way, `Book::older_mem`, else
-//!   its offered guess; with neither it runs alone, crate::coord::sched). That figure only packs
-//!   a cold start beside other jobs: it never holds one off a Mac (a cold start is never too big).
+//! - **Guess first** (z6 tiles and landmark candidates, `GUESS_FIRST`): while the model has at least
+//!   one run and fewer than `MIN_RUNS` of the way its step runs now, the caller's guess scaled by the
+//!   target's extract comes before it, so one dense z6 tile doesn't set every other's need. With
+//!   none, a cold start (below).
+//! - **Table**: the caller's guess, when nothing of the way its step runs now was measured (a cold
+//!   start: the coordinator packs it by the step's runs of its latest earlier way,
+//!   `Book::older_mem`, else its offered guess; with neither it runs alone, crate::coord::sched).
+//!   That figure only packs a cold start beside other jobs: it never holds one off a Mac (a cold
+//!   start is never too big).
 //!
 //! A step offered by an input measure (`OFFERED_BY`: the 3D buildings by their rows) has no memory
 //! guess: what its caller passes as the guess is that measure of the target, a size the model reads
@@ -156,9 +158,10 @@ pub enum From {
     Near,
     /// Its step's model (`model::Model`).
     Model,
-    /// The caller's guess for a `GUESS_FIRST` step that has measures (so not a cold start).
+    /// The caller's guess for a `GUESS_FIRST` step with a run of the way it runs now (so not a cold
+    /// start).
     Guess,
-    /// The caller's guess, nothing of the step measured: a cold start.
+    /// The caller's guess, nothing of the way its step runs now measured: a cold start.
     Table,
 }
 
@@ -900,7 +903,10 @@ impl<'a> Book<'a> {
             (grown(p), From::Near)
         } else {
             match md.needs.mem(&sizes, threads) {
-                _ if few && guess > 0 && GUESS_FIRST.contains(&step) => (guess, From::Guess),
+                // (Its guess comes first only once its step has a run of the way it runs now: with
+                // none, a cold start (task #1606: unit's way moved, its 20.1 GB guess for 6/18/23
+                // read as a measure past every Mac, the cold-start rules never reached).)
+                _ if few && md.needs.runs > 0 && guess > 0 && GUESS_FIRST.contains(&step) => (guess, From::Guess),
                 Some(p) => (p, From::Model),
                 None => (guess, From::Table),
             }

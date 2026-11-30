@@ -1177,8 +1177,10 @@ of MB up to 30 times (its base packs fetched or not), of 3 GB about as much agai
 most its nearest measured targets of the step took (rings outward until they hold 5 runs,
 `NEAR_RUNS`, or 8 rings), × 1.1, where that is judged good on the step's own measures (at most 5 %
 predicted under, a median error at most 50 %): what a target holds is its place's, whichever Mac
-runs it. Else, for z6 tiles and landmark candidates while their step has under `MIN_RUNS` (10) runs,
-their extract-size guess; else **its step's needs** (below); else a cold start.
+runs it. Else, for z6 tiles and landmark candidates while their step has from one to under
+`MIN_RUNS` (10) runs of the way it runs now, their extract-size guess; else **its step's needs**
+(below); else a cold start (with no run of the way it runs now, a z6 tile's guess sizes only its
+provisional need, never a measure that could hold it off every Mac: task #1606).
 
 **What a step needs** (`needs::model::Model`): what a target needs apart from what its Mac supplied,
 by the size of its input, so a prediction is its needs over a Mac's supply and crowding is an input,
@@ -1353,7 +1355,9 @@ measure, is never granted at nothing to a Mac short of it. That floor sizes the 
 never `peak_of`. Its cores: one thread when its
 step honours its threads (`coord::THREADS_HONOURED`: `slope-hi`, `slope-deep`, `terrain-deep`,
 `bld-fetch`, `pyramids-fill`; its agent grows it from there), else the whole Mac. It goes beside
-other jobs when it fits; at most one cold start runs on a Mac, one job of the step in the pool at a
+other jobs when it fits; one whose provisional need fits no Mac goes alone to a Mac holding no job
+(`Sched::cold_fits`; its floor of another way, if any, within that Mac's room), the memory guard
+learning its figure; at most one cold start runs on a Mac, one job of the step in the pool at a
 time (so the step is measured before it fans out), and a step never measured in any way runs alone.
 A cold job holding past its provisional need counts at what it holds as soon as the guard samples
 it. **A records-only step** (`records_only`: `redo`) is packed at one thread, no cores and no disk,
