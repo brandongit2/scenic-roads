@@ -8936,6 +8936,89 @@ mod tests {
         assert!(m2.ask(&on("m2", &["names-todo"], app)).unwrap().is_none(), "granted to no one else");
     }
 
+    /// Task #1593 review: a cold portable own job (names-todo, never measured) never drains the
+    /// lead (`own_cold_waits`): the lead holding jobs is granted the other work offered, not held
+    /// for it as a cold start, and an idle member naming its step is granted it.
+    #[test]
+    fn a_cold_portable_own_job_never_drains_the_lead() {
+        let (_d, c, w, _clock) = every((0, 0));
+        packable(&c, "slope-hi", 4, Some(1));
+        let mut offers = c.shared.lock().unwrap().offers.clone();
+        offers.insert(
+            0,
+            Offer {
+                step: "names-todo".into(),
+                targets: vec![("names-todo".into(), "k".into(), 0)],
+                job: Some("names-todo names-todo".into()),
+                args: Vec::new(),
+            },
+        );
+        c.offer("p", offers);
+        let held = c.hold("slope-hi", &[("6/1/1".into(), "k 6/1/1".into())]).unwrap();
+        let a = Ask {
+            want: 2,
+            can: vec!["slope-hi".into(), "names-todo".into()],
+            ..every_ask("m4", "slope-hi", 64_000, 100_000)
+        };
+        let g = c.ask_own(&a, &BTreeSet::new(), 0);
+        let why = c.refusals().into_values().collect::<Vec<_>>().join("; ");
+        let g = g.unwrap_or_else(|| panic!("the lead drained: {why}"));
+        assert!(matches!(&g.work, Granted::Job { step, .. } if step == "slope-hi"), "{:?}", g.work);
+        assert!(!why.contains("a cold job of names-todo"), "{why}");
+        let m = Ask { can: vec!["names-todo".into()], ..every_ask("m1", "names-todo", 16_000, 100_000) };
+        let g = w.ask(&m).unwrap().expect("to the idle member");
+        assert_eq!(g.job.as_deref(), Some("names-todo names-todo"));
+        c.finish(held, &[]);
+    }
+
+    /// Task #1593 review: a member's portable own job is weighed against the NAS budget as a
+    /// member's job (`member_nas_fits`): beside a member's job weighing the whole NAS it's held
+    /// back, its wait noted; once that job ends, it's granted.
+    #[test]
+    fn a_members_portable_own_job_waits_for_the_nas_budget() {
+        let (_d, c, w, _clock) = every((0, 0));
+        c.set_nas(Some(jobrt::budget::nas::Limits {
+            bytes_s: 100e6,
+            creates_s: 40.0,
+            downloads: None,
+            ..Default::default()
+        }));
+        // (slope-hi's target 200 MB/s of a 100 MB/s NAS: the whole; names-todo's 30 MB/s.)
+        packable(&c, "slope-hi", 1, Some(1));
+        for (step, t, bytes) in
+            [("slope-hi", "6/1/1", 120_000_000_000u64), ("names-todo", "names-todo", 18_000_000_000)]
+        {
+            let sizes = [("threads".to_string(), 1), ("bytes".to_string(), bytes)];
+            let cost = Cost {
+                peak_mb: 2000,
+                secs: 600,
+                worker: None,
+                v: cost_version(step),
+                sizes: sizes.into(),
+                ..Default::default()
+            };
+            c.add_costs_by(&[(cost_key(step, t), cost)], "m1");
+            c.add_disks(&[(cost_key(step, t), 100)]);
+        }
+        let mut offers = c.shared.lock().unwrap().offers.clone();
+        offers.push(Offer {
+            step: "names-todo".into(),
+            targets: vec![("names-todo".into(), "k".into(), 0)],
+            job: Some("names-todo names-todo".into()),
+            args: Vec::new(),
+        });
+        c.offer("p", offers);
+        let m2 = client::Client::at(w.urls(), c.contact.token.clone(), "m2");
+        let heavy = m2.ask(&every_ask("m2", "slope-hi", 64_000, 100_000)).unwrap().expect("the whole, beside nothing");
+        let m = Ask { can: vec!["names-todo".into()], ..every_ask("m1", "names-todo", 16_000, 100_000) };
+        assert!(w.ask(&m).unwrap().is_none(), "the NAS full: held back");
+        let key = ("names-todo".to_string(), "names-todo".to_string());
+        assert!(c.shared.lock().unwrap().nas_waits.lock().unwrap().contains_key(&key), "its wait noted");
+        m2.give_back(heavy.lease, "the test").unwrap();
+        let g = w.ask(&m).unwrap().expect("the NAS free: granted");
+        assert_eq!(g.job.as_deref(), Some("names-todo names-todo"));
+    }
+
     #[test]
     fn an_agent_on_another_app_gets_no_work() {
         let d = tempfile::tempdir().unwrap();
